@@ -342,7 +342,7 @@ jobs:
           grep -q "KSU_SIGNATURE_INDEX_DYNAMIC_MANAGER" manager_identity.h || { echo "FATAL: manager_identity.h CANON 未生效"; exit 1; }
           grep -q "get_pkg_from_apk_path" apk_sign.h || { echo "FATAL: apk_sign.h CANON 未生效"; exit 1; }
           grep -q "ksu_handle_get_managers_cmd" manager_list.c || { echo "FATAL: manager_list.c CANON 未生效"; exit 1; }
-            grep -q "KSU_GET_MANAGERS_MAX" manager_list.c && { echo "FATAL: manager_list.c 仍含 16 上限（旧版文件）"; exit 1; }
+            if grep -q "KSU_GET_MANAGERS_MAX" manager_list.c; then echo "FATAL: manager_list.c 仍含 16 上限（旧版文件）"; exit 1; fi
             grep -q "signature_index == KSU_SIGNATURE_INDEX_DYNAMIC_MANAGER && ksu_is_dynamic_manager_enabled()" manager_list.c || { echo "FATAL: manager_list.c 缺按索引注销守卫（旧版文件）"; exit 1; }
           # 增量 fixer（python，保留 10_enable/v6 已改内容；路径从 kernel_workspace 根解析）
           cd ../../../
@@ -354,12 +354,20 @@ jobs:
           python3 fix_hook_type_stage3.py
           python3 fix_uapi_hook_type_stage3.py
           python3 fix_multimanager_stage3.py
-          # fixer 产物复核（fail-fast）
-          grep -q "manager/manager_list.o" KernelSU/kernel/Kbuild || { echo "FATAL: Kbuild manager_list.o 未生效"; exit 1; }
-          grep -q "KSU_IOCTL_GET_MANAGERS" KernelSU/uapi/supercall.h || { echo "FATAL: uapi 103/105 未生效"; exit 1; }
-          grep -q "KSU_IOCTL_HOOK_TYPE" KernelSU/uapi/supercall.h || { echo "FATAL: hook-type 未生效"; exit 1; }
-          grep -q "do_dynamic_manager" KernelSU/kernel/supercall/dispatch.c || { echo "FATAL: dispatch 未生效"; exit 1; }
-          # 不回程 manager 目录（symlink 逻辑回程在 runner bash 不可靠）；后续 step 各自 cd kernel_workspace
+          # fixer 产物复核（fail-fast）。不依赖当前目录：先回到仓库根，再用绝对路径前缀。
+          cd "$GITHUB_WORKSPACE"
+          K=kernel_workspace/KernelSU
+          M=kernel_workspace/common/drivers/kernelsu/manager
+          grep -q "manager/manager_list.o" $K/kernel/Kbuild || { echo "FATAL: Kbuild manager_list.o 未生效"; exit 1; }
+          grep -q "KSU_IOCTL_GET_MANAGERS" $K/uapi/supercall.h || { echo "FATAL: uapi 103/105 未生效"; exit 1; }
+          grep -q "KSU_IOCTL_HOOK_TYPE" $K/uapi/supercall.h || { echo "FATAL: hook-type 未生效"; exit 1; }
+          grep -q "do_dynamic_manager" $K/kernel/supercall/dispatch.c || { echo "FATAL: dispatch 未生效"; exit 1; }
+          grep -q "do_get_hook_type" $K/kernel/supercall/dispatch.c || { echo "FATAL: dispatch hook-type 未生效"; exit 1; }
+          # CANON 落位复核：替换后的 5 个文件必须就是 v3 内容
+          grep -q "apk_sign_keys\[\] = {" $M/apk_sign.c || { echo "FATAL: apk_sign.c 落位失败"; exit 1; }
+          grep -q "ksu_register_manager(np->uid, signature_index)" $M/throne_tracker.c || { echo "FATAL: throne_tracker.c 落位失败"; exit 1; }
+          grep -q "ksu_handle_get_managers_cmd" $M/manager_list.c || { echo "FATAL: manager_list.c 落位失败"; exit 1; }
+          grep -q "is_manager_apk(char \*path, u8 \*signature_index)" $M/apk_sign.h || { echo "FATAL: apk_sign.h 落位失败"; exit 1; }
           echo "CANON + fixers 完成并校验通过（含 v3 多管理器共存）"
 
       - name: 应用lz4 1.10.0 & zstd 1.5.7补丁
