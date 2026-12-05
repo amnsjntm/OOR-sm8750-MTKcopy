@@ -325,24 +325,42 @@ jobs:
             patch -p1 -F 3 < 10_enable_susfs_for_ksu.patch || true
           fi
       
-      - name: 应用多管理器识别 CANON（stage2）
+      - name: 应用多管理器 CANON 与 fixer（stage3 多管理器共存）
         if: github.event.inputs.ksu_type != 'none'
         run: |
           cd kernel_workspace/common/drivers/kernelsu/manager
-          echo "正在替换多管理器识别 CANON 文件（stage2: 三签名 + 多包名）..."
-          wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/manager_apk_sign_stage2.c -O apk_sign.c
-          wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/manager_throne_tracker_stage2.c -O throne_tracker.c
+          echo "正在替换 manager CANON 文件（v3: 多签名表 + 注册表 + 多管理器）..."
+          wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/manager_apk_sign_v3.c -O apk_sign.c
+          wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/manager_throne_tracker_v3.c -O throne_tracker.c
+          wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/manager_identity_v3.h -O manager_identity.h
+          wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/apk_sign_v3.h -O apk_sign.h
+          wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/manager_list_v3.c -O manager_list.c
           # fail-fast 残留校验：CANON 标记缺失即终止
-          grep -q "stage2: multi-manager signature table" apk_sign.c || { echo "FATAL: apk_sign.c CANON 未生效"; exit 1; }
-          grep -q "com.resukisu.resukisu" throne_tracker.c || { echo "FATAL: throne_tracker.c CANON 未生效"; exit 1; }
-          # stage3: 钩子类型 ioctl（python 增量编辑，保留 10_enable/v6 已改内容；路径从 kernel_workspace 根解析）
+          grep -q "apk_sign_keys\[\] = {" apk_sign.c || { echo "FATAL: apk_sign.c CANON 未生效"; exit 1; }
+          grep -q "ksu_register_manager(np->uid, signature_index)" throne_tracker.c || { echo "FATAL: throne_tracker.c CANON 未生效"; exit 1; }
+            grep -q "keep the registry as" throne_tracker.c || { echo "FATAL: throne_tracker.c 是旧版（缺不清空保护）"; exit 1; }
+          grep -q "KSU_SIGNATURE_INDEX_DYNAMIC_MANAGER" manager_identity.h || { echo "FATAL: manager_identity.h CANON 未生效"; exit 1; }
+          grep -q "get_pkg_from_apk_path" apk_sign.h || { echo "FATAL: apk_sign.h CANON 未生效"; exit 1; }
+          grep -q "ksu_handle_get_managers_cmd" manager_list.c || { echo "FATAL: manager_list.c CANON 未生效"; exit 1; }
+            grep -q "KSU_GET_MANAGERS_MAX" manager_list.c && { echo "FATAL: manager_list.c 仍含 16 上限（旧版文件）"; exit 1; }
+            grep -q "signature_index == KSU_SIGNATURE_INDEX_DYNAMIC_MANAGER && ksu_is_dynamic_manager_enabled()" manager_list.c || { echo "FATAL: manager_list.c 缺按索引注销守卫（旧版文件）"; exit 1; }
+          # 增量 fixer（python，保留 10_enable/v6 已改内容；路径从 kernel_workspace 根解析）
           cd ../../../
+          wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/fix_kbuild_manager_list.py
           wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/fix_hook_type_stage3.py
           wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/fix_uapi_hook_type_stage3.py
+          wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/fix_multimanager_stage3.py
+          python3 fix_kbuild_manager_list.py
           python3 fix_hook_type_stage3.py
           python3 fix_uapi_hook_type_stage3.py
-          # 不回程 manager 目录（symlink 逻辑路径回程在 runner bash 不可靠，两轮实证）；后续 step 各自 cd kernel_workspace
-          echo "CANON 替换完成并校验通过（含 stage3 钩子类型）"
+          python3 fix_multimanager_stage3.py
+          # fixer 产物复核（fail-fast）
+          grep -q "manager/manager_list.o" KernelSU/kernel/Kbuild || { echo "FATAL: Kbuild manager_list.o 未生效"; exit 1; }
+          grep -q "KSU_IOCTL_GET_MANAGERS" KernelSU/uapi/supercall.h || { echo "FATAL: uapi 103/105 未生效"; exit 1; }
+          grep -q "KSU_IOCTL_HOOK_TYPE" KernelSU/uapi/supercall.h || { echo "FATAL: hook-type 未生效"; exit 1; }
+          grep -q "do_dynamic_manager" KernelSU/kernel/supercall/dispatch.c || { echo "FATAL: dispatch 未生效"; exit 1; }
+          # 不回程 manager 目录（symlink 逻辑回程在 runner bash 不可靠）；后续 step 各自 cd kernel_workspace
+          echo "CANON + fixers 完成并校验通过（含 v3 多管理器共存）"
 
       - name: 应用lz4 1.10.0 & zstd 1.5.7补丁
         if: inputs.lz4_enable
@@ -940,7 +958,7 @@ jobs:
           - Droidspaces 容器支持：${{ github.event.inputs.droidspaces_enable }}
           - Re-Kernel 支持：${{ github.event.inputs.rekernel_enable }}
           - 内核级基带保护支持：${{ github.event.inputs.baseband_guard }}
-          - BakaSU 管理器下载：[BakaSU_CI](https://github.com/cctv18/BakaSU_CI/releases)
+          - BakaSU 管理器下载：[Baka-SU/BakaSU Releases](https://github.com/Baka-SU/BakaSU/releases)
           - SukiSU Ultra 管理器下载：[SukiSU-Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases)
           - KernelSU Next 管理器下载：[KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next/releases)
           - KSU 原版管理器下载：[KernelSU](https://github.com/tiann/KernelSU/releases)
