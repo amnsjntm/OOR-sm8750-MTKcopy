@@ -366,12 +366,10 @@ jobs:
           wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/fix_hook_type_stage3.py
           wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/fix_uapi_hook_type_stage3.py
           wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/fix_multimanager_stage3.py
-          wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/fix_selinux_hide_symbols.py
           python3 fix_kbuild_manager_list.py
           python3 fix_hook_type_stage3.py
           python3 fix_uapi_hook_type_stage3.py
           python3 fix_multimanager_stage3.py
-          python3 fix_selinux_hide_symbols.py
           # fixer 产物复核（fail-fast）。不依赖当前目录：先回到仓库根，再用绝对路径前缀。
           cd "$GITHUB_WORKSPACE"
           K=kernel_workspace/KernelSU
@@ -381,7 +379,6 @@ jobs:
           grep -q "KSU_IOCTL_HOOK_TYPE" $K/uapi/supercall.h || { echo "FATAL: hook-type 未生效"; exit 1; }
           grep -q "do_dynamic_manager" $K/kernel/supercall/dispatch.c || { echo "FATAL: dispatch 未生效"; exit 1; }
           grep -q "do_get_hook_type" $K/kernel/supercall/dispatch.c || { echo "FATAL: dispatch hook-type 未生效"; exit 1; }
-          grep -q "cap_capable_fn = find_kernel_symbol_exact" $K/kernel/feature/selinux_hide.c || { echo "FATAL: selinux_hide 符号解析未生效"; exit 1; }
           # CANON 落位复核：替换后的 5 个文件必须就是 v3 内容
           grep -q "apk_sign_keys\[\] = {" $M/apk_sign.c || { echo "FATAL: apk_sign.c 落位失败"; exit 1; }
           grep -q "ksu_register_manager(np->uid, signature_index)" $M/throne_tracker.c || { echo "FATAL: throne_tracker.c 落位失败"; exit 1; }
