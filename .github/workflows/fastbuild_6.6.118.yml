@@ -324,7 +324,7 @@ jobs:
             # KowSU setup.sh 将驱动装在 drivers/kernelsu/，补丁的 kernel/ 前缀需用 --directory 映射
             patch -p2 -F 3 --directory=../common/drivers/kernelsu < 10_enable_susfs_for_ksu.patch || true
             # fail-fast：KSU 侧 susfs 集成必须应用（用补丁独有标记：Kconfig 的 KSU_SUSFS 菜单）
-            grep -q "config KSU_SUSFS$" ../common/drivers/kernelsu/kernel/Kconfig || { echo "FATAL: 10_enable (KSU 侧 susfs) 未应用"; exit 1; }
+            grep -q "config KSU_SUSFS$" ../common/drivers/kernelsu/Kconfig || { echo "FATAL: 10_enable (KSU 侧 susfs) 未应用"; exit 1; }
             echo "[OK] 10_enable (KSU 侧 susfs) 已应用"
             cd ../common
             # susfs-KowSU 类型冲突后处理（v6：bridge 旧签名回落 + sucompat/supercall 终态替换 + 残留 fail-fast）
@@ -443,7 +443,8 @@ jobs:
           fi
           #  ② 终态校验：lz4k_oplus 注册层补丁也要应用上（zcomp 算法表 + Kconfig）
           grep -q "lz4k_oplus" drivers/block/zram/zcomp.c || { echo "FATAL: lz4k_oplus 未进 zcomp 算法表"; exit 1; }
-          grep -q "LZ4K_OPLUS" crypto/Kconfig || grep -q "LZ4K_OPLUS" lib/Kconfig || { echo "FATAL: lz4k_oplus 未进 Kconfig"; exit 1; }
+          # LZ4K_OPLUS 只出现在 drivers/block/zram/Kconfig 与 zcomp.c（补丁实测），不在 crypto/lib Kconfig
+          grep -q "ZRAM_DEF_COMP_LZ4K_OPLUS" drivers/block/zram/Kconfig || { echo "FATAL: lz4k_oplus 未进 zram Kconfig"; exit 1; }
           echo "[OK] lz4k_oplus 注册层已应用"
           
       - name: 添加SUSFS 配置项
@@ -678,6 +679,14 @@ jobs:
       - name: 构建内核
         run: |
           WORKDIR="$(pwd)"
+          # 只报告不拦截：这些 .rej 在 12-05 那次已验证能亮机的构建里就存在（task_mmu/sucompat/supercall），
+          # 属于上游补丁与本树的既有偏差，不影响开机。拦掉它们等于把可用构建判死刑。
+          REJ_ALL=$(find -L kernel_workspace -name "*.rej" -type f 2>/dev/null || true)
+          if [ -n "$REJ_ALL" ]; then
+            echo "[INFO] 补丁残留 .rej（已知无害，仅记录）："; echo "$REJ_ALL"
+          else
+            echo "[INFO] 无 .rej 残留"
+          fi
           export PATH="/usr/lib/ccache:$PATH"
           export PATH="$WORKDIR/kernel_workspace/clang18/bin:$PATH"
           export PATH="$WORKDIR/kernel_workspace/build-tools/bin:$PATH"
