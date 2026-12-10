@@ -151,7 +151,17 @@ jobs:
           wait
           echo "所有源码及llvm-Clang18工具链初始化完成！"
           echo "正在去除 ABI 保护 & 去除 dirty 后缀..."
-          rm common/android/abi_gki_protected_exports_* || true
+          # ABI 保护清单必须被删除：若删除失败，内核会带着 ABI 保护编译，
+          # vendor_dlkm 模块全部加载失败 → 开机黑屏。此处 fail-fast（此前 || true 静默跳过）
+          if ls common/android/abi_gki_protected_exports_* >/dev/null 2>&1; then
+            rm -f common/android/abi_gki_protected_exports_*
+            if ls common/android/abi_gki_protected_exports_* >/dev/null 2>&1; then
+              echo "FATAL: ABI 保护清单未能删除，内核将带 ABI 保护编译（vendor 模块会全部拒载）"; exit 1
+            fi
+            echo "[OK] ABI 保护清单已删除"
+          else
+            echo "[OK] ABI 保护清单不存在（无需删除）"
+          fi
           for f in common/scripts/setlocalversion; do
             sed -i 's/ -dirty//g' "$f"
             sed -i '$i res=$(echo "$res" | sed '\''s/-dirty//g'\'')' "$f"
@@ -305,11 +315,17 @@ jobs:
             cd ./common
             patch -p1 -F 3 < 50_add_susfs_in_gki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch || true
             patch -p1 -N -F 3 < 69_hide_stuff.patch || true
+            # fail-fast：susfs 内核侧补丁必须真的应用上（用补丁独有标记 susfs_def.h）
+            grep -rq "susfs_def.h" fs/proc/base.c || { echo "FATAL: susfs 内核侧补丁未应用"; exit 1; }
+            echo "[OK] susfs 内核侧补丁已应用"
             # KowSU 驱动不带 susfs 集成，应用 susfs4oki 的 KSU 侧补丁（10_enable）
             cp ../susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch ../KernelSU/
             cd ../KernelSU
             # KowSU setup.sh 将驱动装在 drivers/kernelsu/，补丁的 kernel/ 前缀需用 --directory 映射
             patch -p2 -F 3 --directory=../common/drivers/kernelsu < 10_enable_susfs_for_ksu.patch || true
+            # fail-fast：KSU 侧 susfs 集成必须应用（用补丁独有标记：Kconfig 的 KSU_SUSFS 菜单）
+            grep -q "config KSU_SUSFS$" ../common/drivers/kernelsu/kernel/Kconfig || { echo "FATAL: 10_enable (KSU 侧 susfs) 未应用"; exit 1; }
+            echo "[OK] 10_enable (KSU 侧 susfs) 已应用"
             cd ../common
             # susfs-KowSU 类型冲突后处理（v6：bridge 旧签名回落 + sucompat/supercall 终态替换 + 残留 fail-fast）
             wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/fix_bridge_kowsu_v6.py -O fix_bridge_kowsu_v6.py
@@ -350,10 +366,12 @@ jobs:
           wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/fix_hook_type_stage3.py
           wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/fix_uapi_hook_type_stage3.py
           wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/fix_multimanager_stage3.py
+          wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/fix_selinux_hide_symbols.py
           python3 fix_kbuild_manager_list.py
           python3 fix_hook_type_stage3.py
           python3 fix_uapi_hook_type_stage3.py
           python3 fix_multimanager_stage3.py
+          python3 fix_selinux_hide_symbols.py
           # fixer 产物复核（fail-fast）。不依赖当前目录：先回到仓库根，再用绝对路径前缀。
           cd "$GITHUB_WORKSPACE"
           K=kernel_workspace/KernelSU
@@ -363,6 +381,7 @@ jobs:
           grep -q "KSU_IOCTL_HOOK_TYPE" $K/uapi/supercall.h || { echo "FATAL: hook-type 未生效"; exit 1; }
           grep -q "do_dynamic_manager" $K/kernel/supercall/dispatch.c || { echo "FATAL: dispatch 未生效"; exit 1; }
           grep -q "do_get_hook_type" $K/kernel/supercall/dispatch.c || { echo "FATAL: dispatch hook-type 未生效"; exit 1; }
+          grep -q "cap_capable_fn = find_kernel_symbol_exact" $K/kernel/feature/selinux_hide.c || { echo "FATAL: selinux_hide 符号解析未生效"; exit 1; }
           # CANON 落位复核：替换后的 5 个文件必须就是 v3 内容
           grep -q "apk_sign_keys\[\] = {" $M/apk_sign.c || { echo "FATAL: apk_sign.c 落位失败"; exit 1; }
           grep -q "ksu_register_manager(np->uid, signature_index)" $M/throne_tracker.c || { echo "FATAL: throne_tracker.c 落位失败"; exit 1; }
@@ -399,6 +418,10 @@ jobs:
           # 会拒载 OEM oplus_bsp_zsmalloc.ko，历史黑屏根因）
           wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/lz4kd_66_stripped.patch -O lz4kd.patch
           patch -p1 -F 3 < lz4kd.patch || true
+          # fail-fast：lz4kd 补丁必须应用（Kconfig + zcomp 算法表两处标记）
+          grep -q "config LZ4KD_COMPRESS" crypto/Kconfig || grep -q "config LZ4KD_COMPRESS" lib/Kconfig || { echo "FATAL: lz4kd 补丁未应用"; exit 1; }
+          grep -q "lz4kd" drivers/block/zram/zcomp.c || { echo "FATAL: lz4kd 未进 zcomp 算法表"; exit 1; }
+          echo "[OK] lz4kd 补丁已应用"
           # lz4k_oplus 实现层补全 + 坏块修复（misaka5202/zram-lkm v0.1.6：out_end 容量检查 + get_size NULL 守卫）
           mkdir -p ./lib/lz4k_oplus
           cp ../SukiSU_patch/other/zram/lz4k_oplus/lz4k.c ./lib/lz4k_oplus/lz4k.c
@@ -411,12 +434,17 @@ jobs:
           cp ../SukiSU_patch/other/zram/zram_patch/6.6/lz4k_oplus.patch ./
           patch -p1 -F 3 < lz4k_oplus.patch || true
           # crypto 层由 lib/lz4k_oplus/ 三合一模块承担（MODULE_ALIAS_CRYPTO 在 wrapper 内注册）
-          # 残留校验：main.c 黑名单必须零残留（fail-fast）
-          if grep -q "custom_module_blacklist" ../common/kernel/module/main.c 2>/dev/null; then
+          # 残留校验（fail-fast）：
+          #  ① main.c 黑名单必须零残留——该 hunk 会拒载 OEM oplus_bsp_zsmalloc.ko → 黑屏
+          if grep -q "custom_module_blacklist" kernel/module/main.c 2>/dev/null; then
             echo "[FATAL] main.c 黑名单残留——lz4kd 补丁版本错误"; exit 1
           else
             echo "[OK] kernel/module/main.c 无黑名单残留"
           fi
+          #  ② 终态校验：lz4k_oplus 注册层补丁也要应用上（zcomp 算法表 + Kconfig）
+          grep -q "lz4k_oplus" drivers/block/zram/zcomp.c || { echo "FATAL: lz4k_oplus 未进 zcomp 算法表"; exit 1; }
+          grep -q "LZ4K_OPLUS" crypto/Kconfig || grep -q "LZ4K_OPLUS" lib/Kconfig || { echo "FATAL: lz4k_oplus 未进 Kconfig"; exit 1; }
+          echo "[OK] lz4k_oplus 注册层已应用"
           
       - name: 添加SUSFS 配置项
         if: inputs.susfs_enable
@@ -457,8 +485,10 @@ jobs:
             echo "CONFIG_CRYPTO_LZ4KD=y" >> ./common/arch/arm64/configs/gki_defconfig
             echo "CONFIG_CRYPTO_842=y" >> ./common/arch/arm64/configs/gki_defconfig
             echo "CONFIG_CRYPTO_LZ4K_OPLUS=y" >> ./common/arch/arm64/configs/gki_defconfig
-            # lz4kd.patch 会把 zram 默认压缩器 choice 改成 LZ4KD——显式钉回 LZ4（保守默认，算法仅注册为可选）
-            echo "CONFIG_ZRAM_DEF_COMP_LZ4=y" >> ./common/arch/arm64/configs/gki_defconfig
+            # 默认压缩器：不设置，沿用官方 defconfig 的 Kconfig 默认（lzo-rle）
+            # 实测 ColorOS 17 能开机的 A 包内核即 CONFIG_ZRAM_DEF_COMP_LZORLE=y
+            # 注意：lz4kd.patch 会把 choice 默认改成 LZ4KD，这里显式钉回官方默认值
+            echo "CONFIG_ZRAM_DEF_COMP_LZORLE=y" >> ./common/arch/arm64/configs/gki_defconfig
           fi
           # 开启O2编译优化配置
           echo "CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y" >> ./common/arch/arm64/configs/gki_defconfig
