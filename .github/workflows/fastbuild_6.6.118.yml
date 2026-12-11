@@ -779,7 +779,11 @@ jobs:
             aria2c -s8 -x8 -k1M https://github.com/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz -o lz4kds-repo.tar.gz \
               || { echo "FATAL: 拉取仓库 tarball 失败"; exit 1; }
             mkdir -p "$LZ4KDS_SRC"
-            tar -xzf lz4kds-repo.tar.gz -C "$LZ4KDS_SRC" --strip-components=1 other_patch/lz4kds \
+            # GitHub 的 tarball 顶层包一层 <repo>-<sha>/，先读出来再按确切前缀解（不依赖通配）
+            TOP=$(tar -tzf lz4kds-repo.tar.gz | head -1 | cut -d/ -f1)
+            [ -n "$TOP" ] || { echo "FATAL: tarball 为空"; exit 1; }
+            echo "tarball 顶层: $TOP"
+            tar -xzf lz4kds-repo.tar.gz -C "$LZ4KDS_SRC" --strip-components=2 "$TOP/other_patch/lz4kds" \
               || { echo "FATAL: 解包 other_patch/lz4kds 失败"; exit 1; }
             [ -f "$LZ4KDS_SRC/lz4kds/scripts/build_driver.sh" ] \
               || { echo "FATAL: 解包后没有 build_driver.sh"; exit 1; }
