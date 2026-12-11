@@ -97,6 +97,11 @@ on:
         required: false
         type: string
         default: ''
+      lz4kds_enable:
+        description: '是否编译并打包 LZ4KDS 模块（自研 hybridswap zram 驱动，独立 KSU 模块，不写分区）'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -764,6 +769,33 @@ jobs:
           ccache -s
           echo "编译后空间:"
           df -h
+
+          # ---- LZ4KDS：编译自研 hybridswap 驱动（必须在本步骤内，PATH/CCACHE 不跨 step）----
+          if [ "${{ inputs.lz4kds_enable }}" = "true" ]; then
+            echo "== 编译 LZ4KDS 驱动 =="
+            LZ4KDS_OUT="$(pwd)/lz4kds-out"
+            bash "$GITHUB_WORKSPACE/other_patch/lz4kds/scripts/build_driver.sh" "$(pwd)" "$LZ4KDS_OUT" \
+              || { echo "FATAL: LZ4KDS 驱动编译失败"; exit 1; }
+            # ABI 预检：304 条原厂 CRC 必须逐条命中，否则侧载后厂商模块会拒载
+            echo "== LZ4KDS ABI 预检 =="
+            python3 "$GITHUB_WORKSPACE/other_patch/lz4kds/abi/check_abi.py" \
+              --our-symvers "$(pwd)/out/vmlinux.symvers" \
+              --reference   "$GITHUB_WORKSPACE/other_patch/lz4kds/abi/device_crc_reference.tsv" \
+              || { echo "FATAL: LZ4KDS ABI 预检未通过（内核导出的符号 CRC 与设备原厂 KO 不一致）"; exit 1; }
+            echo "[OK] LZ4KDS 驱动已编译 + ABI 预检通过"
+          else
+            echo "[i] lz4kds_enable=false，跳过 LZ4KDS"
+          fi
+
+      - name: 打包 LZ4KDS 模块
+        if: inputs.lz4kds_enable
+        run: |
+          echo "== 打包 LZ4KDS KSU 模块 =="
+          bash other_patch/lz4kds/scripts/package_ksu_module.sh \
+            kernel_workspace/common/lz4kds-out \
+            kernel_workspace/common/lz4kds-out/build/hybridswap_zram \
+            || { echo "FATAL: LZ4KDS 模块打包失败"; exit 1; }
+          ls -la kernel_workspace/common/lz4kds-out/*.zip
 
       - name: 保存新的 ccache 缓存
         if: inputs.ccache_update || steps.ccache-restore.outputs.cache-hit != 'true'
