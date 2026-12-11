@@ -772,15 +772,26 @@ jobs:
 
           # ---- LZ4KDS：编译自研 hybridswap 驱动（必须在本步骤内，PATH/CCACHE 不跨 step）----
           if [ "${{ inputs.lz4kds_enable }}" = "true" ]; then
+            echo "== 取 LZ4KDS 源码 =="
+            # 本 workflow 没有 actions/checkout（其他补丁都是逐文件 wget），所以这里同样按 tarball 拉
+            LZ4KDS_SRC="$GITHUB_WORKSPACE/lz4kds-src"
+            rm -rf "$LZ4KDS_SRC"
+            aria2c -s8 -x8 -k1M https://github.com/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz -o lz4kds-repo.tar.gz \
+              || { echo "FATAL: 拉取仓库 tarball 失败"; exit 1; }
+            mkdir -p "$LZ4KDS_SRC"
+            tar -xzf lz4kds-repo.tar.gz -C "$LZ4KDS_SRC" --strip-components=1 other_patch/lz4kds \
+              || { echo "FATAL: 解包 other_patch/lz4kds 失败"; exit 1; }
+            [ -f "$LZ4KDS_SRC/lz4kds/scripts/build_driver.sh" ] \
+              || { echo "FATAL: 解包后没有 build_driver.sh"; exit 1; }
             echo "== 编译 LZ4KDS 驱动 =="
             LZ4KDS_OUT="$(pwd)/lz4kds-out"
-            bash "$GITHUB_WORKSPACE/other_patch/lz4kds/scripts/build_driver.sh" "$(pwd)" "$LZ4KDS_OUT" \
+            bash "$LZ4KDS_SRC/lz4kds/scripts/build_driver.sh" "$(pwd)" "$LZ4KDS_OUT" \
               || { echo "FATAL: LZ4KDS 驱动编译失败"; exit 1; }
             # ABI 预检：304 条原厂 CRC 必须逐条命中，否则侧载后厂商模块会拒载
             echo "== LZ4KDS ABI 预检 =="
-            python3 "$GITHUB_WORKSPACE/other_patch/lz4kds/abi/check_abi.py" \
+            python3 "$LZ4KDS_SRC/lz4kds/abi/check_abi.py" \
               --our-symvers "$(pwd)/out/vmlinux.symvers" \
-              --reference   "$GITHUB_WORKSPACE/other_patch/lz4kds/abi/device_crc_reference.tsv" \
+              --reference   "$LZ4KDS_SRC/lz4kds/abi/device_crc_reference.tsv" \
               || { echo "FATAL: LZ4KDS ABI 预检未通过（内核导出的符号 CRC 与设备原厂 KO 不一致）"; exit 1; }
             echo "[OK] LZ4KDS 驱动已编译 + ABI 预检通过"
           else
@@ -791,7 +802,10 @@ jobs:
         if: inputs.lz4kds_enable
         run: |
           echo "== 打包 LZ4KDS KSU 模块 =="
-          bash other_patch/lz4kds/scripts/package_ksu_module.sh \
+          LZ4KDS_SRC="$GITHUB_WORKSPACE/lz4kds-src"
+          [ -f "$LZ4KDS_SRC/lz4kds/scripts/package_ksu_module.sh" ] \
+            || { echo "FATAL: 上一步没有留下 lz4kds 源码（build_driver 未执行？）"; exit 1; }
+          bash "$LZ4KDS_SRC/lz4kds/scripts/package_ksu_module.sh" \
             kernel_workspace/common/lz4kds-out \
             kernel_workspace/common/lz4kds-out/build/hybridswap_zram \
             || { echo "FATAL: LZ4KDS 模块打包失败"; exit 1; }
