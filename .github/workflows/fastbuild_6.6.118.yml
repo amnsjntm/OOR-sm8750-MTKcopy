@@ -1049,7 +1049,7 @@ jobs:
         if: inputs.zramx_enable && github.event.inputs.validate_only != 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: zramx-ksu-6.6.118
+          name: zramx-ksu-6.6.118.zip
           path: ${{ github.workspace }}/kernel_workspace/zramx-ksu-*.zip
           archive: false
 
@@ -1078,7 +1078,7 @@ jobs:
         if: github.event.inputs.zramx_enable == 'true'
         uses: actions/download-artifact@v8
         with:
-          name: zramx-ksu-6.6.118
+          name: zramx-ksu-6.6.118.zip
           path: ./release_zips
           skip-decompress: true
 
