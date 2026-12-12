@@ -1,5 +1,11 @@
 name: 6.6.118 欧加真OKI内核快速构建
 
+# 同一分支同时只允许一个构建：ccache 主键按分支固定，并发会互相覆盖缓存
+# 且两个 run 抢同一 cache key 时后完成的会看到 cache hit 而不保存，白跑一轮
+concurrency:
+  group: build-${{ github.ref_name }}
+  cancel-in-progress: false
+
 env:
   TZ: Asia/Shanghai
   ANDROID_VERSION: 'android15'
@@ -102,10 +108,17 @@ on:
         required: false
         type: boolean
         default: false
+      validate_only:
+        description: '仅校验补丁层（不编译内核，约 2-3 分钟；完整构建 8-16 分钟）。用于验证 fixer/补丁路径改动'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build:
     runs-on: ubuntu-24.04
+    # 正常 5-16 分钟；卡死时不让它烧满 6 小时默认值
+    timeout-minutes: 60
     outputs:
       ksuver: ${{ steps.ksu_version.outputs.ksuver }}
       ak3name: ${{ steps.create_zip.outputs.ak3name }}
@@ -347,7 +360,8 @@ jobs:
           fi
       
       - name: 应用多管理器 CANON 与 fixer（stage3 多管理器共存）
-        if: github.event.inputs.ksu_type != 'none'
+        # 依赖步骤9的 10_enable + v6 fixer：CANON 覆盖与 fixer 都假设它们已跑过
+        if: inputs.susfs_enable && github.event.inputs.ksu_type != 'none'
         run: |
           cd kernel_workspace/common/drivers/kernelsu/manager
           echo "正在替换 manager CANON 文件（v3: 多签名表 + 注册表 + 多管理器）..."
@@ -609,7 +623,6 @@ jobs:
             echo "CONFIG_DEVTMPFS=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_NAMESPACES=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_POSIX_MQUEUE=y" >> ./arch/arm64/configs/gki_defconfig
-            echo "CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_NETFILTER_XT_TARGET_LOG=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_NETFILTER_XT_MATCH_RECENT=y" >> ./arch/arm64/configs/gki_defconfig
             # 未经测试的配置选项，可能导致bug
@@ -667,7 +680,7 @@ jobs:
             for f in ./common/scripts/setlocalversion; do
               sed -i "\$s|echo \"\\\$res\"|echo \"-${{ github.event.inputs.kernel_suffix }}\"|" "$f"
             done
-            sudo sed -i 's/-4k/-${{ github.event.inputs.KERNEL_SUFFIX }}/g' ./common/arch/arm64/configs/gki_defconfig
+            sudo sed -i 's/-4k/-${{ github.event.inputs.kernel_suffix }}/g' ./common/arch/arm64/configs/gki_defconfig
           else
             echo "当前内核版本后缀：${{ env.KERNEL_NAME }}"
             for f in ./common/scripts/setlocalversion; do
@@ -678,7 +691,48 @@ jobs:
           sed -i 's/${scm_version}//' ./common/scripts/setlocalversion
           echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
            
+      - name: 补丁层校验（仅校验模式）
+        if: github.event.inputs.validate_only == 'true'
+        run: |
+          # 只验补丁层，不进编译。用于改 fixer/补丁路径后的快速回路（约 2-3 分钟 vs 8-16 分钟）
+          echo "== 补丁层校验 =="
+          W="kernel_workspace"
+          fail=0
+          chk() { if eval "$2"; then echo "[OK] $1"; else echo "[FAIL] $1"; fail=1; fi; }
+
+          # KSU 驱动是否落位
+          chk "KernelSU 驱动存在"        "[ -d $W/KernelSU/kernel ]"
+          chk "10_enable 已应用"         "grep -q 'config KSU_SUSFS\$' $W/common/drivers/kernelsu/Kconfig 2>/dev/null"
+          chk "susfs 内核侧已应用"       "grep -rq 'susfs_def.h' $W/common/fs/proc/base.c 2>/dev/null"
+
+          # 多管理器 v3
+          M=$W/common/drivers/kernelsu/manager
+          chk "apk_sign.c v3 落位"       "grep -q 'apk_sign_keys\[\] = {' $M/apk_sign.c 2>/dev/null"
+          chk "throne_tracker v3 落位"   "grep -q 'ksu_register_manager(np->uid, signature_index)' $M/throne_tracker.c 2>/dev/null"
+          chk "manager_list v3 落位"     "grep -q 'ksu_handle_get_managers_cmd' $M/manager_list.c 2>/dev/null"
+          chk "manager_list 无 16 上限"  "! grep -q 'KSU_GET_MANAGERS_MAX' $M/manager_list.c 2>/dev/null"
+
+          # fixer 产物
+          chk "Kbuild manager_list.o"    "grep -q 'manager/manager_list.o' $W/KernelSU/kernel/Kbuild 2>/dev/null"
+          chk "uapi 103/105"             "grep -q 'KSU_IOCTL_GET_MANAGERS' $W/KernelSU/uapi/supercall.h 2>/dev/null"
+          chk "uapi 101"                 "grep -q 'KSU_IOCTL_HOOK_TYPE' $W/KernelSU/uapi/supercall.h 2>/dev/null"
+          chk "dispatch 103/105"         "grep -q 'do_dynamic_manager' $W/KernelSU/kernel/supercall/dispatch.c 2>/dev/null"
+          chk "dispatch 101"             "grep -q 'do_get_hook_type' $W/KernelSU/kernel/supercall/dispatch.c 2>/dev/null"
+
+          # 补丁残留（只报告）
+          echo "--- .rej 残留（已知无害，仅记录）---"
+          find -L $W -name '*.rej' -type f 2>/dev/null || true
+
+          # defconfig 关键项最终态
+          echo "--- defconfig 关键项 ---"
+          grep -E 'CONFIG_(ZSMALLOC|ZRAM|KSU_SUSFS|CRYPTO_LZ4KD|LOCALVERSION_AUTO)=' \
+            $W/common/arch/arm64/configs/gki_defconfig 2>/dev/null | sort -u || true
+
+          if [ "$fail" != "0" ]; then echo "FATAL: 补丁层校验未通过"; exit 1; fi
+          echo "[OK] 补丁层校验全部通过（未编译内核）"
+
       - name: 构建内核
+        if: github.event.inputs.validate_only != 'true'
         run: |
           WORKDIR="$(pwd)"
           # 只报告不拦截：这些 .rej 在 12-05 那次已验证能亮机的构建里就存在（task_mmu/sucompat/supercall），
@@ -772,21 +826,27 @@ jobs:
 
           # ---- LZ4KDS：编译自研 hybridswap 驱动（必须在本步骤内，PATH/CCACHE 不跨 step）----
           if [ "${{ inputs.zramx_enable }}" = "true" ]; then
-            echo "== 取 LZ4KDS 源码 =="
-            # 本 workflow 没有 actions/checkout（其他补丁都是逐文件 wget），所以这里同样按 tarball 拉
-            LZ4KDS_SRC="$GITHUB_WORKSPACE/lz4kds-src"
-            rm -rf "$LZ4KDS_SRC"
-            aria2c -s8 -x8 -k1M https://github.com/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz -o lz4kds-repo.tar.gz \
+            echo "== 取 LZ4KDS + ZRAMPanel 源码 =="
+            # 本 workflow 没有 actions/checkout（其他补丁都是逐文件 wget），所以按 tarball 拉。
+            # 两个模块共用同一份 tarball，只下载一次、解两次，避免重复逻辑各改一遍。
+            SRC="$GITHUB_WORKSPACE/repo-src"
+            rm -rf "$SRC"
+            mkdir -p "$SRC"
+            aria2c -s8 -x8 -k1M https://github.com/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz -o "$SRC/repo.tar.gz" \
               || { echo "FATAL: 拉取仓库 tarball 失败"; exit 1; }
-            mkdir -p "$LZ4KDS_SRC"
             # GitHub 的 tarball 顶层包一层 <repo>-<sha>/，先读出来再按确切前缀解（不依赖通配）
-            TOP=$(tar -tzf lz4kds-repo.tar.gz | head -1 | cut -d/ -f1)
+            TOP=$(tar -tzf "$SRC/repo.tar.gz" | head -1 | cut -d/ -f1)
             [ -n "$TOP" ] || { echo "FATAL: tarball 为空"; exit 1; }
             echo "tarball 顶层: $TOP"
-            tar -xzf lz4kds-repo.tar.gz -C "$LZ4KDS_SRC" --strip-components=2 "$TOP/other_patch/lz4kds" \
+            tar -xzf "$SRC/repo.tar.gz" -C "$SRC" --strip-components=2 "$TOP/other_patch/lz4kds" \
               || { echo "FATAL: 解包 other_patch/lz4kds 失败"; exit 1; }
+            tar -xzf "$SRC/repo.tar.gz" -C "$SRC" --strip-components=2 "$TOP/other_patch/zramx" \
+              || { echo "FATAL: 解包 other_patch/zramx 失败"; exit 1; }
+            LZ4KDS_SRC="$SRC"
             [ -f "$LZ4KDS_SRC/lz4kds/scripts/build_driver.sh" ] \
               || { echo "FATAL: 解包后没有 build_driver.sh"; exit 1; }
+            [ -f "$SRC/zramx/module.prop" ] \
+              || { echo "FATAL: 解包后没有 zramx/module.prop"; exit 1; }
             echo "== 编译 LZ4KDS 驱动 =="
             LZ4KDS_OUT="$(pwd)/lz4kds-out"
             bash "$LZ4KDS_SRC/lz4kds/scripts/build_driver.sh" "$(pwd)" "$LZ4KDS_OUT" \
@@ -805,20 +865,12 @@ jobs:
       # 旧 lz4kds 模块已由 ZRAMPanel 全面替代：两者接管同一个驱动，不能共存。
       # 驱动编译仍在上一步（构建内核）里完成，产物给 ZRAMPanel 用。
       - name: 打包 ZRAMPanel 模块
-        if: inputs.zramx_enable
+        if: inputs.zramx_enable && github.event.inputs.validate_only != 'true'
         run: |
           echo "== 打包 ZRAMPanel KSU 模块 =="
-          # 本 workflow 没有 checkout，同样按 tarball 取模块源码
-          ZX="$GITHUB_WORKSPACE/zramx-src"
-          rm -rf "$ZX"
-          aria2c -s8 -x8 -k1M https://github.com/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz -o zramx-repo.tar.gz \
-            || { echo "FATAL: 拉取仓库 tarball 失败"; exit 1; }
-          mkdir -p "$ZX"
-          TOP=$(tar -tzf zramx-repo.tar.gz | head -1 | cut -d/ -f1)
-          [ -n "$TOP" ] || { echo "FATAL: tarball 为空"; exit 1; }
-          tar -xzf zramx-repo.tar.gz -C "$ZX" --strip-components=2 "$TOP/other_patch/zramx" \
-            || { echo "FATAL: 解包 other_patch/zramx 失败"; exit 1; }
-          [ -f "$ZX/zramx/module.prop" ] || { echo "FATAL: 解包后没有 module.prop"; exit 1; }
+          # 源码在「构建内核」步骤里已随同一份 tarball 解好，这里不再重复下载
+          ZX="$GITHUB_WORKSPACE/repo-src"
+          [ -f "$ZX/zramx/module.prop" ] || { echo "FATAL: 找不到已解包的 zramx/module.prop（构建内核步骤未执行？）"; exit 1; }
 
           # 驱动 KO 由上一步 build_driver.sh 产出，放进 payload/
           KO="$GITHUB_WORKSPACE/kernel_workspace/common/lz4kds-out/oplus_bsp_hybridswap_zram.ko"
@@ -840,14 +892,14 @@ jobs:
           unzip -l "$ZIP" | tail -18
 
       - name: 保存新的 ccache 缓存
-        if: inputs.ccache_update || steps.ccache-restore.outputs.cache-hit != 'true'
+        if: (inputs.ccache_update || steps.ccache-restore.outputs.cache-hit != 'true') && github.event.inputs.validate_only != 'true'
         uses: actions/cache/save@v5
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ env.CCACHE_REAL_KEY }}-${{ runner.os }}-${{ github.ref_name }}
          
       - name: 应用KPM并修补内核
-        if: inputs.kpm_enable
+        if: inputs.kpm_enable && github.event.inputs.validate_only != 'true'
         run: |
           echo "正在应用KP-N并修补内核..."
           cd kernel_workspace/common/out/arch/arm64/boot
@@ -860,6 +912,7 @@ jobs:
           
       - name: 克隆 AnyKernel3 并打包
         id: create_zip
+        if: github.event.inputs.validate_only != 'true'
         run: |
           cd kernel_workspace
           git clone https://github.com/cctv18/AnyKernel3 --depth=1
@@ -971,7 +1024,7 @@ jobs:
           zip -z "../$AK3_NAME" < ./ak3.log
 
       - name: 上传 Ccache 调试日志
-        if: always() && inputs.ccache_debug
+        if: always() && inputs.ccache_debug && github.event.inputs.validate_only != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: ccache-debug-log
@@ -979,6 +1032,7 @@ jobs:
           archive: true
 
       - name: 上传 ZIP 工件
+        if: github.event.inputs.validate_only != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.create_zip.outputs.ak3name }}
@@ -991,7 +1045,7 @@ jobs:
 
 
       - name: 上传 ZRAMPanel 模块
-        if: inputs.zramx_enable
+        if: inputs.zramx_enable && github.event.inputs.validate_only != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: zramx-ksu-6.6.118
@@ -1000,7 +1054,9 @@ jobs:
 
   release:
     needs: build
+    if: github.event.inputs.validate_only != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       packages: write
@@ -1014,6 +1070,14 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: ${{ needs.build.outputs.ak3name }}
+          path: ./release_zips
+          skip-decompress: true
+
+      - name: 下载 ZRAMPanel 模块
+        if: github.event.inputs.zramx_enable == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: zramx-ksu-6.6.118
           path: ./release_zips
           skip-decompress: true
 
@@ -1083,8 +1147,8 @@ jobs:
           - susfs 支持：${{ github.event.inputs.susfs_enable }}
           - KPM 支持：${{ github.event.inputs.kpm_enable }}
           - LZ4 支持：${{ github.event.inputs.lz4_enable }}
-                    - LZ4KD 支持：${{ github.event.inputs.lz4kd_enable }}
-          - LZ4KDS 模块：${{ github.event.inputs.zramx_enable }}（独立 KSU 模块，需单独安装；不写分区，失败自动回退原厂）
+          - LZ4KD 支持：${{ github.event.inputs.lz4kd_enable }}
+          - ZRAMPanel 模块：${{ github.event.inputs.zramx_enable }}（独立 KSU 模块，随本发布附上 zramx-ksu-6.6.118.zip；不写分区，失败自动回退原厂）
           - 网络功能增强：${{ github.event.inputs.better_net }}
           - BBR/Brutal 等拥塞控制算法支持：${{ github.event.inputs.bbr_enable }}
           - Droidspaces 容器支持：${{ github.event.inputs.droidspaces_enable }}
