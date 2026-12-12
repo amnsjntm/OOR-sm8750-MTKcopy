@@ -809,11 +809,51 @@ jobs:
           LZ4KDS_SRC="$GITHUB_WORKSPACE/lz4kds-src"
           [ -f "$LZ4KDS_SRC/lz4kds/scripts/package_ksu_module.sh" ] \
             || { echo "FATAL: 上一步没有留下 lz4kds 源码（build_driver 未执行？）"; exit 1; }
+          # OUT 必须是绝对路径：脚本里 (cd "$STAGE" && zip -qr "$ZIP" .)，相对路径会在 cd 后解析错
           bash "$LZ4KDS_SRC/lz4kds/scripts/package_ksu_module.sh" \
-            kernel_workspace/common/lz4kds-out \
-            kernel_workspace/common/lz4kds-out/build/hybridswap_zram \
+            "$GITHUB_WORKSPACE/kernel_workspace/common/lz4kds-out" \
+            "$GITHUB_WORKSPACE/kernel_workspace/common/lz4kds-out/build/hybridswap_zram" \
             || { echo "FATAL: LZ4KDS 模块打包失败"; exit 1; }
           ls -la kernel_workspace/common/lz4kds-out/*.zip
+          # 上传步骤只收 kernel_workspace/*.zip，把模块 zip 放到那一层
+          cp -f kernel_workspace/common/lz4kds-out/lz4kds-ksu-*.zip kernel_workspace/ \
+            || { echo "FATAL: 拷贝 LZ4KDS zip 到 kernel_workspace 失败"; exit 1; }
+          ls -la kernel_workspace/lz4kds-ksu-*.zip
+
+      - name: 打包 ZRAMPanel 模块
+        if: inputs.lz4kds_enable
+        run: |
+          echo "== 打包 ZRAMPanel KSU 模块 =="
+          # 本 workflow 没有 checkout，同样按 tarball 取模块源码
+          ZX="$GITHUB_WORKSPACE/zramx-src"
+          rm -rf "$ZX"
+          aria2c -s8 -x8 -k1M https://github.com/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz -o zramx-repo.tar.gz \
+            || { echo "FATAL: 拉取仓库 tarball 失败"; exit 1; }
+          mkdir -p "$ZX"
+          TOP=$(tar -tzf zramx-repo.tar.gz | head -1 | cut -d/ -f1)
+          [ -n "$TOP" ] || { echo "FATAL: tarball 为空"; exit 1; }
+          tar -xzf zramx-repo.tar.gz -C "$ZX" --strip-components=2 "$TOP/other_patch/zramx" \
+            || { echo "FATAL: 解包 other_patch/zramx 失败"; exit 1; }
+          [ -f "$ZX/zramx/module.prop" ] || { echo "FATAL: 解包后没有 module.prop"; exit 1; }
+
+          # 驱动 KO 由上一步 build_driver.sh 产出，放进 payload/
+          KO="$GITHUB_WORKSPACE/kernel_workspace/common/lz4kds-out/oplus_bsp_hybridswap_zram.ko"
+          [ -f "$KO" ] || { echo "FATAL: 没有编译好的驱动 KO: $KO"; exit 1; }
+          cp -f "$KO" "$ZX/zramx/payload/oplus_bsp_hybridswap_zram.ko" \
+            || { echo "FATAL: 拷贝 KO 进 payload 失败"; exit 1; }
+
+          # 打成 zip：module.prop 必须在根，KSU 才认
+          STAGE="$GITHUB_WORKSPACE/zramx-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp -r "$ZX/zramx/." "$STAGE/"
+          chmod 0755 "$STAGE"/*.sh "$STAGE/webroot/webui.sh" 2>/dev/null || true
+          ZIP="$GITHUB_WORKSPACE/kernel_workspace/zramx-ksu-6.6.118.zip"
+          rm -f "$ZIP"
+          ( cd "$STAGE" && zip -qr "$ZIP" . ) \
+            || { echo "FATAL: ZRAMPanel zip 失败"; exit 1; }
+          echo "[OK] 已打包: $ZIP ($(stat -c%s "$ZIP") bytes)"
+          unzip -l "$ZIP" | tail -18
 
       - name: 保存新的 ccache 缓存
         if: inputs.ccache_update || steps.ccache-restore.outputs.cache-hit != 'true'
@@ -1046,7 +1086,8 @@ jobs:
           - susfs 支持：${{ github.event.inputs.susfs_enable }}
           - KPM 支持：${{ github.event.inputs.kpm_enable }}
           - LZ4 支持：${{ github.event.inputs.lz4_enable }}
-          - LZ4KD 支持：${{ github.event.inputs.lz4kd_enable }}
+                    - LZ4KD 支持：${{ github.event.inputs.lz4kd_enable }}
+          - LZ4KDS 模块：${{ github.event.inputs.lz4kds_enable }}（独立 KSU 模块，需单独安装；不写分区，失败自动回退原厂）
           - 网络功能增强：${{ github.event.inputs.better_net }}
           - BBR/Brutal 等拥塞控制算法支持：${{ github.event.inputs.bbr_enable }}
           - Droidspaces 容器支持：${{ github.event.inputs.droidspaces_enable }}
