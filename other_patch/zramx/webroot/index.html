@@ -254,27 +254,13 @@ const mb = (s) => (Number(s) || 0).toLocaleString() + ' MB';
 // 容量挡位按物理内存生成：0.5x / 1x / 1.5x / 2x，取 512MiB 对齐。
 // 固定写死 8/12/16/24 在 12GB 或 16GB 机器上会给出不合理的档。
 let sizePresets = [];
-function buildSizePresets(memTotalKiB) {
-  const memMb = Math.round((Number(memTotalKiB) || 0) / 1024);
+function buildSizePresets() {
+  // 容量只给三个固定档：8 / 12 / 16 GB。
   const box = document.getElementById('sizeChips');
   if (!box) return;
-  if (memMb <= 0) { box.innerHTML = ''; sizePresets = []; return; }
-
-  const GIB = 1024;
-  // 固定档：zram 的常用容量，跨机型都好记。
-  const fixed = [8, 12, 16, 24].map((g) => g * GIB);
-  // 比例档：0.5x / 1x / 1.5x 物理内存，按 1GB 对齐，照顾大内存机型。
-  const ratio = [0.5, 1, 1.5].map((f) => Math.round((memMb * f) / GIB) * GIB);
-
-  // 比例档离固定档不到 1GB 就丢掉，避免 15GB/16GB 这种重复档挤在一起。
-  const keep = (mb) => !fixed.some((f) => Math.abs(f - mb) <= GIB);
-
-  sizePresets = [...new Set([...fixed, ...ratio.filter(keep)])]
-    .filter((mb) => mb >= 2 * GIB && mb <= 65536)
-    .sort((a, b) => a - b);
-
+  sizePresets = [8, 12, 16].map((g) => g * 1024);
   box.innerHTML = sizePresets
-    .map((mb) => '<button class="chip" onclick="setSize(' + mb + ')">' + (mb / GIB) + ' GB</button>')
+    .map((mb) => '<button class="chip" onclick="setSize(' + mb + ')">' + (mb / 1024) + ' GB</button>')
     .join('');
 }
 
@@ -353,7 +339,7 @@ async function loadStatus() {
   document.getElementById('algo').value = s.cfg_algo || 'lz4kds';
 
   // 容量挡位按物理内存生成，多给几档可选
-  buildSizePresets(i.mem_total);
+  buildSizePresets();
   const cfgSize = Number(s.cfg_size) || 0;
   document.getElementById('size').value = cfgSize || '';
   document.querySelectorAll('#sizeChips .chip').forEach((b) => {
