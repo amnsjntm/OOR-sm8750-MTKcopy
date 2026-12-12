@@ -33,6 +33,10 @@
   .brand { font-size: 20px; font-weight: 700; letter-spacing: .5px; }
   .brand span { background: linear-gradient(90deg, #4c9aff, #7c5cff); -webkit-background-clip: text; background-clip: text; color: transparent; }
   .sub { color: var(--dim); font-size: 12px; margin: 2px 0 16px; }
+  .chip.active {
+    border-color: var(--ok, #4ade80); color: var(--ok, #4ade80);
+    background: rgba(74, 222, 128, .12);
+  }
   .card {
     background: var(--card); border: 1px solid var(--line); border-radius: 18px;
     padding: 16px; margin-bottom: 12px; backdrop-filter: blur(10px);
@@ -158,14 +162,9 @@
   </div>
   <div class="field">
     <label>容量 MiB</label>
-    <input id="size" type="number" min="512" max="65536" step="512" inputmode="numeric" placeholder="例如 12288">
+    <input id="size" type="number" min="512" max="65536" step="512" inputmode="numeric" placeholder="例如 16384">
   </div>
-  <div class="chips">
-    <button class="chip" onclick="setSize(8192)">8 GB</button>
-    <button class="chip" onclick="setSize(12288)">12 GB</button>
-    <button class="chip" onclick="setSize(16384)">16 GB</button>
-    <button class="chip" onclick="setSize(24576)">24 GB</button>
-  </div>
+  <div class="chips" id="sizeChips"></div>
   <button class="btn primary" id="applyBtn" onclick="apply()">写入配置（重启生效）</button>
   <div class="note">改的是 /metadata 下的 ko_params，重启后由 early-init 落定。</div>
   <div class="note" id="msg"></div>
@@ -252,7 +251,39 @@ const gb = (b) => {
 };
 const mb = (s) => (Number(s) || 0).toLocaleString() + ' MB';
 
-function setSize(v) { document.getElementById('size').value = v; }
+// 容量挡位按物理内存生成：0.5x / 1x / 1.5x / 2x，取 512MiB 对齐。
+// 固定写死 8/12/16/24 在 12GB 或 16GB 机器上会给出不合理的档。
+let sizePresets = [];
+function buildSizePresets(memTotalKiB) {
+  const memMb = Math.round((Number(memTotalKiB) || 0) / 1024);
+  const box = document.getElementById('sizeChips');
+  if (!box) return;
+  if (memMb <= 0) { box.innerHTML = ''; sizePresets = []; return; }
+
+  const GIB = 1024;
+  // 固定档：zram 的常用容量，跨机型都好记。
+  const fixed = [8, 12, 16, 24].map((g) => g * GIB);
+  // 比例档：0.5x / 1x / 1.5x 物理内存，按 1GB 对齐，照顾大内存机型。
+  const ratio = [0.5, 1, 1.5].map((f) => Math.round((memMb * f) / GIB) * GIB);
+
+  // 比例档离固定档不到 1GB 就丢掉，避免 15GB/16GB 这种重复档挤在一起。
+  const keep = (mb) => !fixed.some((f) => Math.abs(f - mb) <= GIB);
+
+  sizePresets = [...new Set([...fixed, ...ratio.filter(keep)])]
+    .filter((mb) => mb >= 2 * GIB && mb <= 65536)
+    .sort((a, b) => a - b);
+
+  box.innerHTML = sizePresets
+    .map((mb) => '<button class="chip" onclick="setSize(' + mb + ')">' + (mb / GIB) + ' GB</button>')
+    .join('');
+}
+
+function setSize(v) {
+  document.getElementById('size').value = v;
+  document.querySelectorAll('#sizeChips .chip').forEach((b) => {
+    b.classList.toggle('active', Number(b.textContent.replace(/[^0-9.]/g, '')) * 1024 === Number(v));
+  });
+}
 
 async function loadStatus() {
   const s = kv(await exec('sh ' + MOD + '/webroot/webui.sh status'));
@@ -320,7 +351,14 @@ async function loadStatus() {
   document.getElementById('selfKv').innerHTML = sk.join('');
 
   document.getElementById('algo').value = s.cfg_algo || 'lz4kds';
-  document.getElementById('size').value = s.cfg_size || '';
+
+  // 容量挡位按物理内存生成，多给几档可选
+  buildSizePresets(i.mem_total);
+  const cfgSize = Number(s.cfg_size) || 0;
+  document.getElementById('size').value = cfgSize || '';
+  document.querySelectorAll('#sizeChips .chip').forEach((b) => {
+    b.classList.toggle('active', Number(b.textContent.replace(/[^0-9.]/g, '')) * 1024 === cfgSize);
+  });
 }
 
 async function apply() {
