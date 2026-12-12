@@ -34,7 +34,8 @@ cur_algo() {
 cur_mb() {
 	_d=$(cat "$Z/disksize" 2>/dev/null)
 	case "$_d" in '' | *[!0-9]*) echo 0; return ;; esac
-	echo $((_d / 1048576))
+	# mksh 的 $(( )) 是 32 位有符号，17GB 会溢出成 0；必须走 awk 的 64 位浮点
+	echo "$_d" | awk '{printf "%d", $1 / 1048576}'
 }
 
 driver_name() {
