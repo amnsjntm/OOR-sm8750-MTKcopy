@@ -63,7 +63,8 @@ done
 NOW_ALGO=$(cur_algo)
 NOW_DS=$(cat "$DISKSIZE" 2>/dev/null)
 case "$NOW_DS" in '' | *[!0-9]*) NOW_DS=0 ;; esac
-NOW_MB=$((NOW_DS / 1048576))
+# mksh 的 $(( )) 是 32 位有符号，17GB 会溢出成 0；必须走 awk
+NOW_MB=$(echo "$NOW_DS" | awk '{printf "%d", $1 / 1048576}')
 ALGO_CFG=$(param_get ALGO)
 STOCK_CFG=$(param_get STOCK)
 
