@@ -1,0 +1,6 @@
+id=zramx
+name=ZRAMPanel
+version=v1.0.0
+versionCode=10000
+author=gki
+description=zram 全量管理：early-init 接管 LZ4KDS 驱动、算法/容量/VM 调参、压缩率与 HybridSwap 监控｜不写分区｜失败自动回退原厂

@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0e13">
+<title>ZRAMPanel</title>
+<style>
+  :root {
+    --bg: #070a0e;
+    --card: rgba(22, 28, 36, .92);
+    --line: rgba(255, 255, 255, .07);
+    --text: #eef3f8;
+    --dim: #7f8b9b;
+    --accent: #4c9aff;
+    --accent2: #7c5cff;
+    --ok: #35d07f;
+    --warn: #e3b341;
+    --bad: #ff5f56;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; }
+  body {
+    padding: 18px 16px 36px;
+    background:
+      radial-gradient(1200px 420px at 100% -10%, rgba(124, 92, 255, .18), transparent 60%),
+      radial-gradient(900px 380px at -20% 0%, rgba(76, 154, 255, .15), transparent 55%),
+      var(--bg);
+    color: var(--text);
+    font: 14px/1.5 -apple-system, "Segoe UI", Roboto, "PingFang SC", sans-serif;
+    min-height: 100vh;
+  }
+  .brand { font-size: 20px; font-weight: 700; letter-spacing: .5px; }
+  .brand span { background: linear-gradient(90deg, #4c9aff, #7c5cff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .sub { color: var(--dim); font-size: 12px; margin: 2px 0 16px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 18px;
+    padding: 16px; margin-bottom: 12px; backdrop-filter: blur(10px);
+  }
+  .label { color: var(--dim); font-size: 11px; letter-spacing: .4px; text-transform: uppercase; }
+  .hero-top { display: flex; align-items: flex-start; justify-content: space-between; }
+  .big { font-size: 34px; font-weight: 700; letter-spacing: -1px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .big small { font-size: 13px; font-weight: 500; color: var(--dim); margin-left: 4px; }
+  .pill {
+    padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: rgba(76, 154, 255, .14); color: #9cc4ff; border: 1px solid rgba(76, 154, 255, .25);
+  }
+  .pill.ok { background: rgba(53, 208, 127, .14); color: #7be3aa; border-color: rgba(53, 208, 127, .28); }
+  .pill.warn { background: rgba(227, 179, 65, .14); color: #f0cd7a; border-color: rgba(227, 179, 65, .28); }
+  .pill.bad { background: rgba(255, 95, 86, .14); color: #ff9a94; border-color: rgba(255, 95, 86, .28); }
+  .bar { height: 7px; border-radius: 99px; background: rgba(255,255,255,.07); margin: 16px 0 8px; overflow: hidden; }
+  .fill { height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg, #4c9aff, #7c5cff); transition: width .4s ease; }
+  .bar-label { display: flex; justify-content: space-between; color: var(--dim); font-size: 11.5px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+  .metric { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 12px; }
+  .m-label { color: var(--dim); font-size: 11px; }
+  .m-val { font-size: 19px; font-weight: 650; margin-top: 3px; font-variant-numeric: tabular-nums; }
+  .m-sub { color: var(--dim); font-size: 10px; margin-top: 1px; }
+  .row { display: flex; align-items: center; justify-content: space-between; padding: 9px 0; font-size: 13px; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .row .v { color: var(--dim); font-variant-numeric: tabular-nums; text-align: right; }
+  .badge { padding: 3px 9px; border-radius: 99px; font-size: 11.5px; font-weight: 600; }
+  .badge.ok { background: rgba(53, 208, 127, .15); color: #7be3aa; }
+  .badge.dim { background: rgba(255,255,255,.07); color: var(--dim); }
+  .badge.warn { background: rgba(227, 179, 65, .15); color: #f0cd7a; }
+  h3 { font-size: 13px; font-weight: 650; margin: 0 0 10px; letter-spacing: .3px; }
+  .field { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .field label { color: var(--dim); font-size: 12px; min-width: 76px; }
+  input, select {
+    flex: 1; background: rgba(255,255,255,.05); border: 1px solid var(--line); color: var(--text);
+    border-radius: 12px; padding: 10px 12px; font: inherit; outline: none; min-width: 0;
+  }
+  input:focus, select:focus { border-color: rgba(76, 154, 255, .5); }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .chip {
+    padding: 7px 13px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: rgba(255,255,255,.05); color: var(--dim); border: 1px solid var(--line);
+  }
+  .chip.on { background: rgba(76, 154, 255, .16); color: #9cc4ff; border-color: rgba(76, 154, 255, .32); }
+  .btn {
+    width: 100%; padding: 12px; border-radius: 14px; border: 1px solid var(--line);
+    background: rgba(255,255,255,.05); color: var(--text); font: inherit; font-weight: 650;
+  }
+  .btn.primary { background: linear-gradient(90deg, #4c9aff, #7c5cff); border-color: transparent; color: #fff; }
+  .btn.sm { width: auto; padding: 7px 12px; font-size: 12px; font-weight: 600; }
+  .btn:disabled { opacity: .5; }
+  .note { color: var(--dim); font-size: 11.5px; margin-top: 8px; }
+  pre {
+    background: rgba(0,0,0,.35); border: 1px solid var(--line); border-radius: 12px;
+    padding: 12px; font: 11.5px/1.6 ui-monospace, Menlo, Consolas, monospace;
+    max-height: 260px; overflow: auto; margin: 0; white-space: pre-wrap; word-break: break-all;
+  }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 12.5px; }
+  .kv .k { color: var(--dim); }
+  .kv .v { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+
+<div class="brand">ZRAM<span>Panel</span></div>
+<div class="sub">zram 全量管理 · early-init 接管 · 失败自动回退原厂</div>
+
+<section class="card">
+  <div class="hero-top">
+    <div>
+      <div class="label">压缩比</div>
+      <div class="big"><span id="ratio">–</span><small>: 1</small></div>
+    </div>
+    <div class="pill" id="driverPill">驱动 –</div>
+  </div>
+  <div class="bar"><div class="fill" id="fill"></div></div>
+  <div class="bar-label"><span id="fillLeft">占用 –</span><span id="fillRight">–</span></div>
+</section>
+
+<div class="grid">
+  <div class="metric">
+    <div class="m-label">算法</div>
+    <div class="m-val" id="mAlgo">–</div>
+    <div class="m-sub" id="mAlgoCfg">配置 –</div>
+  </div>
+  <div class="metric">
+    <div class="m-label">容量</div>
+    <div class="m-val" id="mSize">–</div>
+    <div class="m-sub" id="mSizeCfg">配置 –</div>
+  </div>
+  <div class="metric">
+    <div class="m-label">原始数据</div>
+    <div class="m-val" id="mOrig">–</div>
+    <div class="m-sub">写入 swap 的页</div>
+  </div>
+  <div class="metric">
+    <div class="m-label">实际占用</div>
+    <div class="m-val" id="mMem">–</div>
+    <div class="m-sub">压缩页 + 元数据</div>
+  </div>
+</div>
+
+<section class="card">
+  <h3>内核内存</h3>
+  <div class="kv" id="memKv"></div>
+</section>
+
+<section class="card">
+  <h3>HybridSwap / SDDC</h3>
+  <div class="kv" id="hsKv"></div>
+  <div class="note" id="hsNote"></div>
+</section>
+
+<section class="card">
+  <h3>下次开机配置</h3>
+  <div class="field">
+    <label>算法</label>
+    <select id="algo">
+      <option value="lz4kds">lz4kds（带 SDDC）</option>
+      <option value="lz4kd">lz4kd（不带 SDDC）</option>
+      <option value="off">off（不接管算法）</option>
+    </select>
+  </div>
+  <div class="field">
+    <label>容量 MiB</label>
+    <input id="size" type="number" min="512" max="65536" step="512" inputmode="numeric" placeholder="例如 12288">
+  </div>
+  <div class="chips">
+    <button class="chip" onclick="setSize(8192)">8 GB</button>
+    <button class="chip" onclick="setSize(12288)">12 GB</button>
+    <button class="chip" onclick="setSize(16384)">16 GB</button>
+    <button class="chip" onclick="setSize(24576)">24 GB</button>
+  </div>
+  <button class="btn primary" id="applyBtn" onclick="apply()">写入配置（重启生效）</button>
+  <div class="note">改的是 /metadata 下的 ko_params，重启后由 early-init 落定。</div>
+  <div class="note" id="msg"></div>
+</section>
+
+<section class="card">
+  <h3>VM 参数</h3>
+  <div class="row">
+    <span>swappiness</span>
+    <span class="v" id="liveSwap">–</span>
+  </div>
+  <div class="row">
+    <span>watermark_scale_factor</span>
+    <span class="v" id="liveWm">–</span>
+  </div>
+  <div class="row">
+    <span>min_free_kbytes</span>
+    <span class="v" id="liveMf">–</span>
+  </div>
+  <div class="field" style="margin-top:12px">
+    <label>选择参数</label>
+    <select id="vmKey">
+      <option value="VM_SWAPPINESS">swappiness</option>
+      <option value="VM_WATERMARK_SCALE_FACTOR">watermark_scale_factor</option>
+      <option value="VM_MIN_FREE_KBYTES">min_free_kbytes</option>
+    </select>
+  </div>
+  <div class="field">
+    <label>值</label>
+    <input id="vmVal" type="number" inputmode="numeric" placeholder="留空 = 恢复不动它">
+  </div>
+  <button class="btn" id="vmBtn" onclick="applyVm()">写入 VM 参数（重启生效）</button>
+  <div class="note">留空 = 不动该参数，厂商默认值保持不变。设置后重启由 early-init 落定。</div>
+</section>
+
+<section class="card">
+  <h3>驱动自检 / 接管状态</h3>
+  <div class="kv" id="selfKv"></div>
+</section>
+
+<section class="card">
+  <h3>early-init 日志</h3>
+  <pre id="log">加载中…</pre>
+  <div class="note">early.sh 在 /data 挂载前运行，日志在 /metadata 下。</div>
+</section>
+
+<script>
+const MOD = '/data/adb/modules/zramx';
+
+function kv(text) {
+  const o = {};
+  String(text || '').split('\n').forEach((l) => {
+    const i = l.indexOf('=');
+    if (i > 0) o[l.slice(0, i)] = l.slice(i + 1);
+  });
+  return o;
+}
+
+async function waitKsu() {
+  for (let i = 0; i < 50; i++) {
+    if (typeof ksu !== 'undefined' && ksu.exec) return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return false;
+}
+
+function exec(cmd) {
+  return new Promise((resolve, reject) => {
+    try {
+      ksu.exec(cmd, '{}', (errno, stdout, stderr) => {
+        if (errno && errno !== 0) reject(new Error(String(stderr || 'errno ' + errno)));
+        else resolve(String(stdout || ''));
+      });
+    } catch (e) { reject(e); }
+  });
+}
+
+const gb = (b) => {
+  const n = Number(b) || 0;
+  if (n <= 0) return '0';
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+  return Math.round(n / 1024) + ' KB';
+};
+const mb = (s) => (Number(s) || 0).toLocaleString() + ' MB';
+
+function setSize(v) { document.getElementById('size').value = v; }
+
+async function loadStatus() {
+  const s = kv(await exec('sh ' + MOD + '/webroot/webui.sh status'));
+  const i = kv(await exec('sh ' + MOD + '/webroot/webui.sh swapinfo'));
+
+  // 压缩比 = 原始 / 压缩后。占用率 = 原始 / disksize（两个量纲相同）。
+  const orig = Number(i.orig) || 0;
+  const compr = Number(i.compr) || 0;
+  const memused = Number(i.memused) || 0;
+  const disksize = Number(s.disksize) || 0;
+  document.getElementById('ratio').textContent = compr > 0 ? (orig / compr).toFixed(2) : '–';
+
+  const used = disksize > 0 ? Math.min(100, (orig / disksize) * 100) : 0;
+  document.getElementById('fill').style.width = used.toFixed(1) + '%';
+  document.getElementById('fillLeft').textContent = '占用 ' + used.toFixed(1) + '%';
+  document.getElementById('fillRight').textContent = gb(orig) + ' / ' + gb(disksize);
+
+  const pill = document.getElementById('driverPill');
+  const drv = s.driver || 'none';
+  pill.textContent = drv === 'LZ4KDS' ? '驱动 LZ4KDS' : drv === 'vendor' ? '驱动 厂商' : '驱动 未加载';
+  pill.className = 'pill ' + (drv === 'LZ4KDS' ? 'ok' : drv === 'vendor' ? 'warn' : 'bad');
+
+  document.getElementById('mAlgo').textContent = s.algo || '–';
+  document.getElementById('mAlgoCfg').textContent = '配置 ' + (s.cfg_algo || '–');
+  document.getElementById('mSize').textContent = mb(s.size_mb);
+  document.getElementById('mSizeCfg').textContent = '配置 ' + mb(s.cfg_size);
+  document.getElementById('mOrig').textContent = gb(orig);
+  document.getElementById('mMem').textContent = gb(memused);
+
+  const mk = [];
+  const push = (k, v) => mk.push('<div class="k">' + k + '</div><div class="v">' + v + '</div>');
+  if (i.mem_total) push('物理内存', gb(Number(i.mem_total) * 1024));
+  if (i.mem_avail) push('可用', gb(Number(i.mem_avail) * 1024));
+  if (i.swap_total_kb) push('swap 总量', gb(Number(i.swap_total_kb) * 1024));
+  if (s.swap_used && s.swap_total) push('swap 已用', mb(Math.round(Number(s.swap_used) / 1024)) + ' / ' + mb(Math.round(Number(s.swap_total) / 1024)));
+  push('可用算法', (s.avail || '–').replace(/\[|\]/g, ''));
+  document.getElementById('memKv').innerHTML = mk.join('');
+
+  const hk = [];
+  const hp = (k, v) => hk.push('<div class="k">' + k + '</div><div class="v">' + v + '</div>');
+  hp('HybridSwap', s.hswap === '1' ? '<span class="badge ok">已启用</span>' : '<span class="badge dim">无此节点</span>');
+  hp('SDDC 相似页', s.sddc === '1' ? '<span class="badge ok">已启用</span>' : '<span class="badge dim">无此节点</span>');
+  if (i.hs_swapd_wakeup !== undefined) hp('swapd 唤醒', i.hs_swapd_wakeup);
+  if (i.hs_swapd_swapout !== undefined) hp('swapd 换出', i.hs_swapd_swapout);
+  if (i.hs_swapd_shrink_anon !== undefined) hp('匿名页回收', i.hs_swapd_shrink_anon);
+  document.getElementById('hsKv').innerHTML = hk.join('');
+  document.getElementById('hsNote').textContent =
+    (s.hswap === '1' && i.hs_swapd_wakeup !== undefined && Number(i.hs_swapd_wakeup) === 0)
+      ? 'swapd 计数全 0 —— 这套机制当前没在干活。'
+      : '';
+
+  document.getElementById('liveSwap').textContent = (s.vm_swappiness || '(不动)') + ' / ' + (s.live_swappiness || '–');
+  document.getElementById('liveWm').textContent = (s.vm_watermark || '(不动)') + ' / ' + (s.live_watermark || '–');
+  document.getElementById('liveMf').textContent = (s.vm_minfree || '(不动)') + ' / ' + (s.live_minfree || '–');
+
+  const sk = [];
+  const sp = (k, v) => sk.push('<div class="k">' + k + '</div><div class="v">' + v + '</div>');
+  sp('early 日志', (s.early_log || '0') + ' 行');
+  sp('接管状态', s.disable_pending === '1'
+    ? '<span class="badge warn">已回退原厂</span>'
+    : '<span class="badge ok">正常</span>');
+  if (s.selftest_codec) sp('codec 自检', s.selftest_codec);
+  if (s.selftest_io) sp('IO 自检', s.selftest_io);
+  sp('STOCK 配置', s.cfg_stock === '1' ? '1（不接管）' : '0（接管）');
+  document.getElementById('selfKv').innerHTML = sk.join('');
+
+  document.getElementById('algo').value = s.cfg_algo || 'lz4kds';
+  document.getElementById('size').value = s.cfg_size || '';
+}
+
+async function apply() {
+  const v = document.getElementById('size').value.trim();
+  const a = document.getElementById('algo').value;
+  if (!/^[1-9][0-9]*$/.test(v)) { say('容量要填十进制数字，不能有前导零', false); return; }
+  const btn = document.getElementById('applyBtn');
+  btn.disabled = true;
+  try {
+    const r = (await exec('sh ' + MOD + '/webroot/webui.sh apply ' + v + ' ' + a)).trim();
+    if (r === 'OK') { await loadStatus(); say('已写入配置，重启后生效', true); }
+    else say('写入失败：' + r, false);
+  } catch (e) { say('执行失败：' + e.message, false); }
+  finally { btn.disabled = false; }
+}
+
+function say(msg, ok) {
+  const el = document.getElementById('msg');
+  el.textContent = msg;
+  el.style.color = ok ? 'var(--ok)' : 'var(--bad)';
+}
+
+async function applyVm() {
+  const key = document.getElementById('vmKey').value;
+  const t = document.getElementById('vmVal').value.trim();
+  const btn = document.getElementById('vmBtn');
+  btn.disabled = true;
+  try {
+    let r;
+    if (t === '') r = await exec('sh ' + MOD + '/webroot/webui.sh vmclear ' + key);
+    else if (!/^[0-9]+$/.test(t)) { say('只能填数字，或留空表示恢复不动它', false); return; }
+    else r = await exec('sh ' + MOD + '/webroot/webui.sh vm ' + key + ' ' + t);
+    const out = r.trim();
+    if (out === 'OK') { await loadStatus(); say('已写入，重启后生效', true); }
+    else say('失败：' + out, false);
+  } catch (e) { say('执行失败：' + e.message, false); }
+  finally { btn.disabled = false; }
+}
+
+(async () => {
+  if (!await waitKsu()) {
+    document.getElementById('log').textContent = '未检测到 KernelSU WebUI 环境（ksu.exec 不可用）。';
+    return;
+  }
+  try { await loadStatus(); }
+  catch (e) { document.getElementById('log').textContent = '读取状态失败：' + e.message; }
+  try {
+    const log = await exec('for d in /metadata/vold/ksu/zramx /metadata/watchdog/ksu/zramx /metadata/ksu/zramx; do [ -f "$d/early.log" ] && cat "$d/early.log" && break; done');
+    document.getElementById('log').textContent = log.trim() || '（暂无日志）';
+  } catch (e) { document.getElementById('log').textContent = '读取日志失败：' + e.message; }
+})();
+</script>
+</body>
+</html>
