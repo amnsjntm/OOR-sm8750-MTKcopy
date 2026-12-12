@@ -97,8 +97,8 @@ on:
         required: false
         type: string
         default: ''
-      lz4kds_enable:
-        description: '是否编译并打包 LZ4KDS 模块（自研 hybridswap zram 驱动，独立 KSU 模块，不写分区）'
+      zramx_enable:
+        description: '是否编译驱动并打包 ZRAMPanel 模块（zram 全面管理：接管驱动 + 算法/容量 + VM 调参 + 监控，不写分区）'
         required: false
         type: boolean
         default: false
@@ -771,7 +771,7 @@ jobs:
           df -h
 
           # ---- LZ4KDS：编译自研 hybridswap 驱动（必须在本步骤内，PATH/CCACHE 不跨 step）----
-          if [ "${{ inputs.lz4kds_enable }}" = "true" ]; then
+          if [ "${{ inputs.zramx_enable }}" = "true" ]; then
             echo "== 取 LZ4KDS 源码 =="
             # 本 workflow 没有 actions/checkout（其他补丁都是逐文件 wget），所以这里同样按 tarball 拉
             LZ4KDS_SRC="$GITHUB_WORKSPACE/lz4kds-src"
@@ -799,29 +799,13 @@ jobs:
               || { echo "FATAL: LZ4KDS ABI 预检未通过（内核导出的符号 CRC 与设备原厂 KO 不一致）"; exit 1; }
             echo "[OK] LZ4KDS 驱动已编译 + ABI 预检通过"
           else
-            echo "[i] lz4kds_enable=false，跳过 LZ4KDS"
+            echo "[i] zramx_enable=false，跳过 LZ4KDS"
           fi
 
-      - name: 打包 LZ4KDS 模块
-        if: inputs.lz4kds_enable
-        run: |
-          echo "== 打包 LZ4KDS KSU 模块 =="
-          LZ4KDS_SRC="$GITHUB_WORKSPACE/lz4kds-src"
-          [ -f "$LZ4KDS_SRC/lz4kds/scripts/package_ksu_module.sh" ] \
-            || { echo "FATAL: 上一步没有留下 lz4kds 源码（build_driver 未执行？）"; exit 1; }
-          # OUT 必须是绝对路径：脚本里 (cd "$STAGE" && zip -qr "$ZIP" .)，相对路径会在 cd 后解析错
-          bash "$LZ4KDS_SRC/lz4kds/scripts/package_ksu_module.sh" \
-            "$GITHUB_WORKSPACE/kernel_workspace/common/lz4kds-out" \
-            "$GITHUB_WORKSPACE/kernel_workspace/common/lz4kds-out/build/hybridswap_zram" \
-            || { echo "FATAL: LZ4KDS 模块打包失败"; exit 1; }
-          ls -la kernel_workspace/common/lz4kds-out/*.zip
-          # 上传步骤只收 kernel_workspace/*.zip，把模块 zip 放到那一层
-          cp -f kernel_workspace/common/lz4kds-out/lz4kds-ksu-*.zip kernel_workspace/ \
-            || { echo "FATAL: 拷贝 LZ4KDS zip 到 kernel_workspace 失败"; exit 1; }
-          ls -la kernel_workspace/lz4kds-ksu-*.zip
-
+      # 旧 lz4kds 模块已由 ZRAMPanel 全面替代：两者接管同一个驱动，不能共存。
+      # 驱动编译仍在上一步（构建内核）里完成，产物给 ZRAMPanel 用。
       - name: 打包 ZRAMPanel 模块
-        if: inputs.lz4kds_enable
+        if: inputs.zramx_enable
         run: |
           echo "== 打包 ZRAMPanel KSU 模块 =="
           # 本 workflow 没有 checkout，同样按 tarball 取模块源码
@@ -998,7 +982,20 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.create_zip.outputs.ak3name }}
-          path: ${{ github.workspace }}/kernel_workspace/*.zip
+          # archive:false 只允许单文件，这里必须精确指向 AK3 包；
+          # 模块 zip 由下面两个步骤各自上传
+          path: ${{ github.workspace }}/kernel_workspace/${{ steps.create_zip.outputs.ak3name }}
+          archive: false
+
+      # 不再上传 lz4kds 模块包（ZRAMPanel 替代）
+
+
+      - name: 上传 ZRAMPanel 模块
+        if: inputs.zramx_enable
+        uses: actions/upload-artifact@v7
+        with:
+          name: zramx-ksu-6.6.118
+          path: ${{ github.workspace }}/kernel_workspace/zramx-ksu-*.zip
           archive: false
 
   release:
@@ -1087,7 +1084,7 @@ jobs:
           - KPM 支持：${{ github.event.inputs.kpm_enable }}
           - LZ4 支持：${{ github.event.inputs.lz4_enable }}
                     - LZ4KD 支持：${{ github.event.inputs.lz4kd_enable }}
-          - LZ4KDS 模块：${{ github.event.inputs.lz4kds_enable }}（独立 KSU 模块，需单独安装；不写分区，失败自动回退原厂）
+          - LZ4KDS 模块：${{ github.event.inputs.zramx_enable }}（独立 KSU 模块，需单独安装；不写分区，失败自动回退原厂）
           - 网络功能增强：${{ github.event.inputs.better_net }}
           - BBR/Brutal 等拥塞控制算法支持：${{ github.event.inputs.bbr_enable }}
           - Droidspaces 容器支持：${{ github.event.inputs.droidspaces_enable }}
