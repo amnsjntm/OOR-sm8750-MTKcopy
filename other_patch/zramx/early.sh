@@ -81,7 +81,7 @@ ours_running() {
 # ko_params 是纯键值文件，逐行认键，不 source。
 read_params() {
 	ALGO=lz4kds
-	SIZE_MB=12288
+	SIZE_MB=16384
 	STOCK=0
 	VM_SWAPPINESS=
 	VM_WATERMARK_SCALE_FACTOR=
