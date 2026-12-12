@@ -2,7 +2,7 @@
 # ALGO：lz4kds（带 SDDC，默认）| lz4kd（不带 SDDC）| off（不接管算法，厂商写什么用什么）
 ALGO=lz4kds
 # zram0 容量，单位 MiB
-SIZE_MB=12288
+SIZE_MB=16384
 # 1 = 开机不接管驱动，走厂商原厂
 STOCK=0
 # VM 调参（开机应用一次；留空表示不动该项）
