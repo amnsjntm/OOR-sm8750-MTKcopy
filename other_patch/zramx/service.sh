@@ -66,6 +66,7 @@ case "$NOW_DS" in '' | *[!0-9]*) NOW_DS=0 ;; esac
 # mksh 的 $(( )) 是 32 位有符号，17GB 会溢出成 0；必须走 awk
 NOW_MB=$(echo "$NOW_DS" | awk '{printf "%d", $1 / 1048576}')
 ALGO_CFG=$(param_get ALGO)
+SIZE_CFG=$(param_get SIZE_MB)
 STOCK_CFG=$(param_get STOCK)
 
 {
@@ -100,15 +101,76 @@ if ! grep -q '^oplus_bsp_hybridswap_zram ' /proc/modules 2>/dev/null; then
 	exit 0
 fi
 
-# off 表示算法交给厂商脚本，实际值不参与比对。
-case "$ALGO_CFG" in
-'' | off) : ;;
-*)
-	if [ "$NOW_MB" -gt 0 ] && [ "$NOW_ALGO" != "$ALGO_CFG" ]; then
-		log "=== 算法是 $NOW_ALGO，配置是 $ALGO_CFG；看 early.log"
+# ---- 落定容量与算法 ----
+# 时序真相：厂商脚本 init.kernel.post_boot-memory.sh 在 sys.boot_completed=1 时
+# 已经 mkswap+swapon 过一次，容量 4-6GB、算法 lz4。所以这里必须重挂：
+# 先 swapoff（否则内核禁止改 disksize），reset 清状态，设算法，设容量，再 mkswap+swapon。
+# 这套顺序照搬 Easy_ZRAM 的实现——它在同机型上验证可用。
+apply_zram() {
+	_alg=$1
+	_mb=$2
+	DEV=/dev/block/zram0
+
+	[ -b "$DEV" ] || { log "=== $DEV 不存在，跳过"; return 1; }
+
+	# 安全检查：swap 已用量超过 1/4 时不 swapoff。
+	# swapoff 会把已换出的页全拉回物理内存，用得多时必然 OOM。
+	# 开机早期 swap 用得少，这是安全的；如果模块被延迟加载就跳过，宁可保持厂商设置也不炸机。
+	_used=$(awk '/zram0/ {print $4}' /proc/swaps 2>/dev/null)
+	_total=$(awk '/zram0/ {print $3}' /proc/swaps 2>/dev/null)
+	case "$_used" in '' | *[!0-9]*) _used=0 ;; esac
+	case "$_total" in '' | *[!0-9]*) _total=0 ;; esac
+	if [ "$_total" -gt 0 ]; then
+		# 判断"已用是否超过 1/4"：用 u*4 > t 的整数比较，避开 mksh 32 位溢出和 awk 浮点取整误差
+		_over=$(awk -v u="$_used" -v t="$_total" 'BEGIN{print (u*4 > t) ? 1 : 0}')
+		if [ "$_over" = "1" ]; then
+			_pct=$(awk -v u="$_used" -v t="$_total" 'BEGIN{printf "%.1f", u*100/t}')
+			log "=== swap 已用 ${_pct}%（${_used}K/${_total}K），超过 25% 不 swapoff，保留厂商设置"
+			return 1
+		fi
 	fi
+
+	# swapoff 可能因为没挂载而失败，不算错
+	swapoff "$DEV" 2>/dev/null
+	# reset 必须在改 disksize/算法之前，清掉旧状态
+	echo 1 >/sys/block/zram0/reset 2>/dev/null
+
+	if [ "$_alg" != "off" ]; then
+		if ! echo "$_alg" >/sys/block/zram0/comp_algorithm 2>/dev/null; then
+			log "=== 算法 $_alg 写入失败（驱动可能不支持），保留厂商值"
+		fi
+	fi
+
+	# 容量单位用 M，与厂商脚本一致；0 表示不改（用驱动默认）
+	if [ "$_mb" != "0" ]; then
+		if ! echo "${_mb}M" >/sys/block/zram0/disksize 2>/dev/null; then
+			log "=== 容量 ${_mb}M 写入失败"
+			return 1
+		fi
+	fi
+
+	mkswap "$DEV" >/dev/null 2>&1 || { log "=== mkswap 失败"; return 1; }
+	# 与 Easy_ZRAM 一致：不带 -p，走内核默认优先级（实测得到 -2）
+	swapon "$DEV" >/dev/null 2>&1 || { log "=== swapon 失败"; return 1; }
+	log "=== 已重挂 zram0：算法 $_alg 容量 ${_mb}M"
+	return 0
+}
+
+# STOCK=1 时不碰任何参数（已在上面 return）
+# ALGO=off 且 SIZE_MB=0 时也不碰，完全交给厂商
+case "$ALGO_CFG" in
+'' | off)
+	case "$SIZE_CFG" in
+	'' | 0)
+		log "=== ALGO/SIZE 都没配，保留厂商设置"
+		trim
+		exit 0
+		;;
+	esac
 	;;
 esac
+
+apply_zram "${ALGO_CFG:-off}" "${SIZE_CFG:-0}"
 
 trim
 exit 0
