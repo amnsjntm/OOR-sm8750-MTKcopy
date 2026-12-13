@@ -152,6 +152,9 @@ apply_zram() {
 	mkswap "$DEV" >/dev/null 2>&1 || { log "=== mkswap 失败"; return 1; }
 	# 与 Easy_ZRAM 一致：不带 -p，走内核默认优先级（实测得到 -2）
 	swapon "$DEV" >/dev/null 2>&1 || { log "=== swapon 失败"; return 1; }
+	# lmkd 按 swap 大小算水位，容量变了要让它重读，否则仍按旧容量判断
+	stop lmkd 2>/dev/null
+	start lmkd 2>/dev/null
 	log "=== 已重挂 zram0：算法 $_alg 容量 ${_mb}M"
 	return 0
 }
