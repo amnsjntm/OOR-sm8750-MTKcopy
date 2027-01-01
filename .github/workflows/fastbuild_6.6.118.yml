@@ -324,8 +324,11 @@ jobs:
           if [[ ${{ github.event.inputs.ksu_type }} != "none" ]]; then
             echo "正在添加susfs补丁..."
             git clone --depth=1 https://github.com/cctv18/susfs4oki.git susfs4ksu -b oki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}
-            # KowSU 线锁 susfs v2.4.0（selinux_hide 重构已无 lsm_hook 残留；BakaSU 线仍用 32ff29a）
-            cd susfs4ksu && git checkout -q c7f303f504b36d25b9a2e753edde7cd927f47e4f && cd ..
+            # KowSU 线锁 susfs v2.4.0（selinux_hide 重构已无 lsm_hook 残留；BakaSU 线仍用 32ff29a）。
+            # 上面的 clone 是 --depth=1，只有分支 HEAD；上游前进后旧 commit 不在浅历史里，直接 checkout
+            # 会 "unable to read tree"（run 53089822451 实爆）。先按 sha 浅取该 commit 再切。
+            cd susfs4ksu && git fetch --depth=1 origin c7f303f504b36d25b9a2e753edde7cd927f47e4f \
+              && git checkout -q c7f303f504b36d25b9a2e753edde7cd927f47e4f && cd ..
             wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/69_hide_stuff.patch -O ./common/69_hide_stuff.patch
             cp ./susfs4ksu/kernel_patches/50_add_susfs_in_gki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch ./common/
             cp ./susfs4ksu/kernel_patches/fs/* ./common/fs/
