@@ -804,7 +804,7 @@ static int crystal_sddc_hash_stream_page(struct crystal_sddc *sddc,
 	return 0;
 }
 
-static void crystal_sddc_check_page_hash(struct crystal_sddc *sddc,
+static int crystal_sddc_check_page_hash(struct crystal_sddc *sddc,
 		u32 index, u64 mutation_seq, const struct crystal_sddc_ref *ref,
 		enum crystal_sddc_kind kind, u32 ref_size, u32 target_size,
 		u32 wire_size, u32 expected_hash, const void *page_data,
@@ -813,16 +813,16 @@ static void crystal_sddc_check_page_hash(struct crystal_sddc *sddc,
 	u32 actual_hash;
 
 	if (!sddc || !page_data)
-		return;
+		return 0;
 	if (!expected_hash) {
 		atomic64_inc(&sddc->stats.integrity_skipped);
-		return;
+		return 0;
 	}
 
 	atomic64_inc(&sddc->stats.integrity_checks);
 	actual_hash = crystal_sddc_page_hash(page_data);
 	if (actual_hash == expected_hash)
-		return;
+		return 0;
 
 	atomic64_inc(&sddc->stats.integrity_failures);
 	chs_log_ratelimited(CHS_LOG_ERR,
@@ -832,6 +832,9 @@ static void crystal_sddc_check_page_hash(struct crystal_sddc *sddc,
 		ref ? ref->cookie.generation : 0, ref_size, target_size,
 		wire_size, mutation_seq, expected_hash, actual_hash,
 		ref ? refcount_read(&ref->refs) : 0);
+
+	/* 读回内容与写入时不一致：拒绝交付该页，由上层按 IO 错误处理 */
+	return -EIO;
 }
 
 static struct crystal_sddc_workspace *
@@ -2038,7 +2041,9 @@ static bool crystal_sddc_try_alias(struct crystal_sddc *sddc,
 			target->prio, workspace->wire, &page_hash);
 	if (ret) {
 		atomic64_inc(&sddc->stats.integrity_hash_failures);
-		page_hash = 0;
+		/* No hash means no read-back protection: keep this slot as an
+		 * ordinary stream instead of converting it to alias/delta. */
+		goto out;
 	}
 	committed = crystal_sddc_try_alias_from_source(sddc, target,
 			candidate, &source, page_hash);
@@ -2089,13 +2094,17 @@ static bool crystal_sddc_try_delta_from_source(struct crystal_sddc *sddc,
 			&source_page_hash);
 	if (ret) {
 		atomic64_inc(&sddc->stats.integrity_hash_failures);
-		source_page_hash = 0;
+		/* No hash means no read-back protection: keep this slot as an
+		 * ordinary stream instead of converting it to alias/delta. */
+		goto out;
 	}
 	ret = crystal_sddc_hash_stream_page(sddc, target_data, target->size,
 			target->prio, workspace->wire, &target_page_hash);
 	if (ret) {
 		atomic64_inc(&sddc->stats.integrity_hash_failures);
-		target_page_hash = 0;
+		/* No hash means no read-back protection: keep this slot as an
+		 * ordinary stream instead of converting it to alias/delta. */
+		goto out;
 	}
 
 	out_limit = target->size - sizeof(header);
@@ -2226,7 +2235,9 @@ static bool crystal_sddc_try_sample(struct crystal_sddc *sddc,
 				&page_hash);
 		if (ret) {
 			atomic64_inc(&sddc->stats.integrity_hash_failures);
-			page_hash = 0;
+			/* No hash means no read-back protection: keep this slot as an
+			 * ordinary stream instead of converting it to alias/delta. */
+			goto out;
 		}
 		if (crystal_sddc_try_alias_from_source(sddc, target,
 				&ranked->candidate, &source, page_hash)) {
@@ -3346,12 +3357,14 @@ int crystal_sddc_read_page(struct zram *zram, struct page *page, u32 index)
 		ret = crystal_sddc_restore(sddc, ref, kind, dst, wire_size, dst,
 					   &size, true);
 	if (!ret) {
-		if (size == PAGE_SIZE)
-			crystal_sddc_check_page_hash(sddc, index, mutation_seq,
-				ref, kind, ref->size, target_size, wire_size,
-				page_hash, dst, "resident_read");
-		else
+		if (size == PAGE_SIZE) {
+			ret = crystal_sddc_check_page_hash(sddc, index,
+					mutation_seq, ref, kind, ref->size,
+					target_size, wire_size, page_hash, dst,
+					"resident_read");
+		} else {
 			atomic64_inc(&sddc->stats.integrity_skipped);
+		}
 	}
 	kunmap_atomic(dst);
 	if (ret && ret != -EAGAIN)
@@ -3400,12 +3413,14 @@ int crystal_sddc_read_page_locked(struct zram *zram, struct page *page,
 	ret = crystal_sddc_restore(sddc, ref, kind, dst, wire_size, dst, &size,
 					 true);
 	if (!ret) {
-		if (size == PAGE_SIZE)
-			crystal_sddc_check_page_hash(sddc, index, mutation_seq,
-				ref, kind, ref->size, target_size, wire_size,
-				page_hash, dst, "resident_read_locked");
-		else
+		if (size == PAGE_SIZE) {
+			ret = crystal_sddc_check_page_hash(sddc, index,
+					mutation_seq, ref, kind, ref->size,
+					target_size, wire_size, page_hash, dst,
+					"resident_read_locked");
+		} else {
 			atomic64_inc(&sddc->stats.integrity_skipped);
+		}
 	}
 	kunmap_atomic(dst);
 
@@ -3888,13 +3903,14 @@ static int crystal_sddc_native_wb_restore_ref(struct crystal_sddc *sddc,
 	ret = crystal_sddc_restore(sddc, ref, kind, wire, wire_size, dst,
 			&size, true);
 	if (!ret) {
-		if (size == PAGE_SIZE)
-			crystal_sddc_check_page_hash(sddc, index,
+		if (size == PAGE_SIZE) {
+			ret = crystal_sddc_check_page_hash(sddc, index,
 				snapshot->mutation_seq, ref, kind, ref->size,
 				target_size, (u32)wire_size, snapshot->page_hash,
 				dst, "native_wb_read");
-		else
+		} else {
 			atomic64_inc(&sddc->stats.integrity_skipped);
+		}
 	}
 	kunmap_atomic(dst);
 out:
@@ -4032,6 +4048,14 @@ void crystal_sddc_get_stats(struct zram *zram,
 	stats->conversion_failures =
 		atomic64_read(&sddc->stats.conversion_failures);
 	stats->decode_failures = atomic64_read(&sddc->stats.decode_failures);
+	stats->integrity_checks =
+		atomic64_read(&sddc->stats.integrity_checks);
+	stats->integrity_failures =
+		atomic64_read(&sddc->stats.integrity_failures);
+	stats->integrity_skipped =
+		atomic64_read(&sddc->stats.integrity_skipped);
+	stats->integrity_hash_failures =
+		atomic64_read(&sddc->stats.integrity_hash_failures);
 	stats->flatten_failures = atomic64_read(&sddc->stats.flatten_failures);
 	stats->limit_rejects = atomic64_read(&sddc->stats.limit_rejects);
 	stats->pending_max = atomic64_read(&sddc->stats.pending_max);

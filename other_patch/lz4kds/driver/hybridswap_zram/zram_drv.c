@@ -67,15 +67,25 @@ static const char *default_compressor = "lz4kds";
 
 /*
  * comp_algorithm can only be changed while the device is uninitialised, and
- * the vendor script writes "lz4" right before disksize.  Refusing that single
- * downgrade keeps the boot-time algorithm at lz4kds without renaming anything
- * the rest of the system asks for.  Set lz4kds_nodegrade=0 and write lz4
- * before disksize if plain lz4 is really wanted.
+ * vendor init scripts / cloud configs (e.g. init.oplus.nandswap.sh) may write
+ * "lz4", "zstdn", or "zstdn_o" right before disksize.  While lz4kds_nodegrade=1
+ * and primary algorithm is lz4kds/lz4kd, ignore those conventional algorithm
+ * downgrade requests so boot-time LZ4KDS stays intact.  Write 0 to
+ * /sys/module/oplus_bsp_hybridswap_zram/parameters/lz4kds_nodegrade first to
+ * switch manually to another algorithm.
  */
 static bool lz4kds_nodegrade = true;
 module_param(lz4kds_nodegrade, bool, 0644);
 MODULE_PARM_DESC(lz4kds_nodegrade,
-	"Ignore an lz4 compressor request while lz4kds is selected");
+	"Ignore conventional algorithm downgrade requests while lz4kds/lz4kd is selected");
+
+static bool lz4kds_is_conventional_alg(const char *alg)
+{
+	return !strcmp(alg, "lz4") || !strcmp(alg, "lz4k") ||
+	       !strcmp(alg, "zstd") || !strcmp(alg, "zstdn") ||
+	       !strcmp(alg, "zstdn_o") || !strcmp(alg, "lzo") ||
+	       !strcmp(alg, "lzo-rle");
+}
 
 /*
  * Post-load self test results, visible to userspace:
@@ -1058,13 +1068,17 @@ static int __comp_algorithm_store(struct zram *zram, u32 prio, const char *buf)
 	}
 
 	/*
-	 * Keep the boot-time lz4kds selection: the vendor script's "lz4" write
-	 * must not silently drop SDDC.  Any other algorithm still applies.
+	 * Keep the boot-time lz4kds/lz4kd selection: vendor init scripts or
+	 * external managers writing lz4/zstdn/zstdn_o must not silently drop
+	 * SDDC while lz4kds_nodegrade=1.  Set lz4kds_nodegrade=0 to override.
 	 */
-	if (lz4kds_nodegrade && !strcmp(compressor, "lz4") &&
-	    zram->comp_algs[prio] && strcmp(zram->comp_algs[prio], "lz4")) {
-		pr_info("%s: keeping %s, ignoring lz4 request\n",
-			zram->disk->disk_name, zram->comp_algs[prio]);
+	if (lz4kds_nodegrade && prio == ZRAM_PRIMARY_COMP &&
+	    zram->comp_algs[prio] &&
+	    (!strcmp(zram->comp_algs[prio], "lz4kds") ||
+	     !strcmp(zram->comp_algs[prio], "lz4kd")) &&
+	    lz4kds_is_conventional_alg(compressor)) {
+		pr_info("%s: keeping %s, ignoring %s downgrade request (lz4kds_nodegrade=1)\n",
+			zram->disk->disk_name, zram->comp_algs[prio], compressor);
 		up_write(&zram->init_lock);
 		kfree(compressor);
 		return 0;
@@ -1295,7 +1309,11 @@ static ssize_t sddc_stat_show(struct device *dev,
 			"saved_bytes: %llu\n"
 			"saved_bytes_total: %llu\n"
 			"conversion_failures: %llu\n"
-			"decode_failures: %llu\n",
+			"decode_failures: %llu\n"
+			"integrity_checks: %llu\n"
+			"integrity_failures: %llu\n"
+			"integrity_skipped: %llu\n"
+			"integrity_hash_failures: %llu\n",
 			s.enabled ? 1U : 0U,
 			(u64)s.queued, (u64)s.coalesced, (u64)s.ineligible,
 			(u64)s.observed, (u64)s.indexed, (u64)s.refs,
@@ -1304,7 +1322,9 @@ static ssize_t sddc_stat_show(struct device *dev,
 			(u64)s.alias_hits, (u64)s.delta_attempts,
 			(u64)s.delta_hits, (u64)s.saved_bytes,
 			(u64)s.saved_bytes_total, (u64)s.conversion_failures,
-			(u64)s.decode_failures);
+			(u64)s.decode_failures, (u64)s.integrity_checks,
+			(u64)s.integrity_failures, (u64)s.integrity_skipped,
+			(u64)s.integrity_hash_failures);
 	up_read(&zram->init_lock);
 
 	return ret;
@@ -1486,6 +1506,14 @@ retry:
 			ret = crystal_sddc_read_page_locked(zram, page, index);
 			if (ret == -EAGAIN && sddc_retries++ < 4)
 				goto retry;
+			/*
+			 * SDDC read-back integrity mismatch is a data error that is
+			 * expected to repeat for the affected slot, so it is logged
+			 * (rate-limited) inside crystal_sddc_check_page_hash() and
+			 * must not hit the WARN_ON() below on every read.
+			 */
+			if (ret == -EIO)
+				return ret;
 		} else {
 			/* Slot should be locked through out the function call */
 			ret = zram_read_from_zspool(zram, page, index);

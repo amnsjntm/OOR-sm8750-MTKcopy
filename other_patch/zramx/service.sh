@@ -106,6 +106,42 @@ fi
 # 已经 mkswap+swapon 过一次，容量 4-6GB、算法 lz4。所以这里必须重挂：
 # 先 swapoff（否则内核禁止改 disksize），reset 清状态，设算法，设容量，再 mkswap+swapon。
 # 这套顺序照搬 Easy_ZRAM 的实现——它在同机型上验证可用。
+# 失败回滚辅助（顶层定义，兼容 mksh）：恢复 nodegrade 并尽量重挂旧配置
+rollback_apply() {
+	_dev=$1; _why=$2; _alg_old=$3; _ds_old=$4; _ngf=$5; _ngv=$6
+	log "=== 重挂失败：$_why，尝试恢复原 swap（算法 ${_alg_old:-厂商默认} 容量 ${_ds_old}B）"
+	if [ -n "$_ngv" ]; then echo "$_ngv" >"$_ngf" 2>/dev/null; fi
+	if rearm_swap "$_dev" "$_alg_old" "$_ds_old"; then
+		log "=== 回滚成功，zram0 已恢复挂载"
+	else
+		log "=== 警告：回滚后 /proc/swaps 仍无 zram0，请立即检查内存与 swap"
+		touch "$STAGE/service_warn" 2>/dev/null
+	fi
+	return 1
+}
+is_ours_driver() {
+	[ -e /sys/module/oplus_bsp_hybridswap_zram/parameters/zram_algo ]
+}
+
+# 回滚保护：重挂中途失败时把旧算法和旧容量恢复并重新挂上 swap，
+# 避免 swapoff/reset 之后失败导致设备长时间处于无 swap 状态。
+# 返回 0 表示确认 zram0 已挂回，返回 1 表示回滚也未成功。
+rearm_swap() {
+	_dev=$1
+	_alg=$2
+	_ds=$3
+	[ -n "$_alg" ] && echo "$_alg" >/sys/block/zram0/comp_algorithm 2>/dev/null
+	case "$_ds" in
+	'' | *[!0-9]* | 0) ;;
+	*) echo "$_ds" >/sys/block/zram0/disksize 2>/dev/null ;;
+	esac
+	mkswap "$_dev" >/dev/null 2>&1
+	swapon "$_dev" >/dev/null 2>&1
+	stop lmkd 2>/dev/null
+	start lmkd 2>/dev/null
+	grep -q 'zram0' "$SWAPS" 2>/dev/null
+}
+
 apply_zram() {
 	_alg=$1
 	_mb=$2
@@ -114,14 +150,11 @@ apply_zram() {
 	[ -b "$DEV" ] || { log "=== $DEV 不存在，跳过"; return 1; }
 
 	# 安全检查：swap 已用量超过 1/4 时不 swapoff。
-	# swapoff 会把已换出的页全拉回物理内存，用得多时必然 OOM。
-	# 开机早期 swap 用得少，这是安全的；如果模块被延迟加载就跳过，宁可保持厂商设置也不炸机。
 	_used=$(awk '/zram0/ {print $4}' /proc/swaps 2>/dev/null)
 	_total=$(awk '/zram0/ {print $3}' /proc/swaps 2>/dev/null)
 	case "$_used" in '' | *[!0-9]*) _used=0 ;; esac
 	case "$_total" in '' | *[!0-9]*) _total=0 ;; esac
 	if [ "$_total" -gt 0 ]; then
-		# 判断"已用是否超过 1/4"：用 u*4 > t 的整数比较，避开 mksh 32 位溢出和 awk 浮点取整误差
 		_over=$(awk -v u="$_used" -v t="$_total" 'BEGIN{print (u*4 > t) ? 1 : 0}')
 		if [ "$_over" = "1" ]; then
 			_pct=$(awk -v u="$_used" -v t="$_total" 'BEGIN{printf "%.1f", u*100/t}')
@@ -130,34 +163,66 @@ apply_zram() {
 		fi
 	fi
 
-	# swapoff 可能因为没挂载而失败，不算错
+	_old_algo=$(cur_algo)
+	_old_ds=$(cat "$DISKSIZE" 2>/dev/null)
+	case "$_old_ds" in '' | *[!0-9]*) _old_ds=0 ;; esac
+
+	# reset 会把算法重置为驱动默认 default_compressor；重挂期间临时关掉 nodegrade
+	# 以免写回原算法（如 ALGO=off 时）被驱动的防降级规则拦截，结束后恢复。
+	NG_SYS=/sys/module/oplus_bsp_hybridswap_zram/parameters/lz4kds_nodegrade
+	_ng_old=""
+	if [ -w "$NG_SYS" ]; then
+		_ng_old=$(cat "$NG_SYS" 2>/dev/null)
+		echo 0 >"$NG_SYS" 2>/dev/null
+	fi
+
+
 	swapoff "$DEV" 2>/dev/null
-	# reset 必须在改 disksize/算法之前，清掉旧状态
-	echo 1 >/sys/block/zram0/reset 2>/dev/null
+	if ! echo 1 >/sys/block/zram0/reset 2>/dev/null; then
+		rollback_apply "$DEV" "reset 写入失败" "$_old_algo" "$_old_ds" "$NG_SYS" "$_ng_old"
+		return $?
+	fi
 
 	if [ "$_alg" != "off" ]; then
 		if ! echo "$_alg" >/sys/block/zram0/comp_algorithm 2>/dev/null; then
-			log "=== 算法 $_alg 写入失败（驱动可能不支持），保留厂商值"
+			log "=== 算法 $_alg 写入失败（驱动可能不支持），保留当前值"
+		fi
+	elif [ -n "$_old_algo" ]; then
+		# ALGO=off 表示不改算法：reset 已把算法改回默认值，这里显式写回原算法
+		if ! echo "$_old_algo" >/sys/block/zram0/comp_algorithm 2>/dev/null; then
+			log "=== 恢复原算法 $_old_algo 失败，当前为 $(cur_algo)"
 		fi
 	fi
 
-	# 容量单位用 M，与厂商脚本一致；0 表示不改（用驱动默认）
 	if [ "$_mb" != "0" ]; then
 		if ! echo "${_mb}M" >/sys/block/zram0/disksize 2>/dev/null; then
-			log "=== 容量 ${_mb}M 写入失败"
-			return 1
+			rollback_apply "$DEV" "容量 ${_mb}M 写入失败" "$_old_algo" "$_old_ds" "$NG_SYS" "$_ng_old"
+			return $?
 		fi
 	fi
 
-	mkswap "$DEV" >/dev/null 2>&1 || { log "=== mkswap 失败"; return 1; }
-	# 与 Easy_ZRAM 一致：不带 -p，走内核默认优先级（实测得到 -2）
-	swapon "$DEV" >/dev/null 2>&1 || { log "=== swapon 失败"; return 1; }
-	# lmkd 按 swap 大小算水位，容量变了要让它重读，否则仍按旧容量判断
+	if ! mkswap "$DEV" >/dev/null 2>&1; then
+		rollback_apply "$DEV" "mkswap 失败" "$_old_algo" "$_old_ds" "$NG_SYS" "$_ng_old"
+		return $?
+	fi
+	if ! swapon "$DEV" >/dev/null 2>&1 || ! grep -q 'zram0' "$SWAPS" 2>/dev/null; then
+		rollback_apply "$DEV" "swapon 未生效" "$_old_algo" "$_old_ds" "$NG_SYS" "$_ng_old"
+		return $?
+	fi
+
 	stop lmkd 2>/dev/null
 	start lmkd 2>/dev/null
-	log "=== 已重挂 zram0：算法 $_alg 容量 ${_mb}M"
+	if [ -n "$_ng_old" ]; then echo "$_ng_old" >"$NG_SYS" 2>/dev/null; fi
+	rm -f "$STAGE/service_warn" 2>/dev/null
+	log "=== 已重挂 zram0：算法 $(cur_algo) 容量 ${_mb}M"
 	return 0
 }
+
+if ! is_ours_driver; then
+	log "=== 当前不是自研 LZ4KDS 驱动，跳过重挂（保留厂商设置）"
+	trim
+	exit 0
+fi
 
 # STOCK=1 时不碰任何参数（已在上面 return）
 # ALGO=off 且 SIZE_MB=0 时也不碰，完全交给厂商
@@ -177,3 +242,4 @@ apply_zram "${ALGO_CFG:-off}" "${SIZE_CFG:-0}"
 
 trim
 exit 0
+

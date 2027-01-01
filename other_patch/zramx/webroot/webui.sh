@@ -112,6 +112,20 @@ cmd_status() {
 		[ -n "$_v" ] && echo "$_p=$_v"
 	done
 	echo "sddc=$([ -f "$Z/sddc_stat" ] && echo 1 || echo 0)"
+	# sddc_stat 格式为 "key: value"，enabled 字段才是 SDDC 真开关
+	if [ -f "$Z/sddc_stat" ]; then
+		awk -F': *' '
+			$1 == "enabled"             { printf "sddc_enabled=%s\n", $2 }
+			$1 == "aliases"             { printf "sddc_aliases=%s\n", $2 }
+			$1 == "deltas"              { printf "sddc_deltas=%s\n", $2 }
+			$1 == "saved_bytes"         { printf "sddc_saved_kb=%.0f\n", $2 / 1024 }
+			$1 == "conversion_failures" { printf "sddc_conv_fail=%s\n", $2 }
+			$1 == "decode_failures"     { printf "sddc_dec_fail=%s\n", $2 }
+			$1 == "integrity_checks"       { printf "sddc_int_checks=%s\n", $2 }
+			$1 == "integrity_failures"     { printf "sddc_int_fail=%s\n", $2 }
+			$1 == "integrity_skipped"      { printf "sddc_int_skip=%s\n", $2 }
+			' "$Z/sddc_stat" 2>/dev/null
+	fi
 	echo "hswap=$([ -f "$Z/hybridswap_vmstat" ] && echo 1 || echo 0)"
 	echo "early_log=$(grep -c . "$STAGE/early.log" 2>/dev/null || echo 0)"
 	echo "disable_pending=$([ -f "$STAGE/disable_pending" ] && echo 1 || echo 0)"

@@ -17,6 +17,7 @@
 
 #include "../zram_drv.h"
 #include "../zram_drv_internal.h"
+#include "../sddc/crystal_sddc.h"
 
 #include "internal.h"
 
@@ -3042,6 +3043,15 @@ static bool zram_test_skip(struct zram *zram, u32 index, struct mem_cgroup *mcg)
 	if (zram_test_flag(zram, index, ZRAM_BATCHING_OUT))
 		return true;
 	if (zram_test_flag(zram, index, ZRAM_SAME))
+		return true;
+	/*
+	 * SDDC-managed slots (REF/ALIAS/DELTA) must not be copied out as
+	 * ordinary compressed streams: a DELTA slot's object is only a header
+	 * plus a diff against its immutable reference and cannot be decoded
+	 * on its own.  REF/ALIAS slots own no handle and are already skipped
+	 * by the !handle check in shrink_entry().  Caller holds slot lock.
+	 */
+	if (crystal_sddc_slot_allocated_locked(zram, index))
 		return true;
 	if (mcg != zram_get_memcg(zram, index))
 		return true;

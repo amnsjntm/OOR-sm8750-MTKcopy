@@ -251,8 +251,7 @@ const gb = (b) => {
 };
 const mb = (s) => (Number(s) || 0).toLocaleString() + ' MB';
 
-// 容量挡位按物理内存生成：0.5x / 1x / 1.5x / 2x，取 512MiB 对齐。
-// 固定写死 8/12/16/24 在 12GB 或 16GB 机器上会给出不合理的档。
+// 容量固定三档：8 / 12 / 16 GB。
 let sizePresets = [];
 function buildSizePresets() {
   // 容量只给三个固定档：8 / 12 / 16 GB。
@@ -311,7 +310,18 @@ async function loadStatus() {
   const hk = [];
   const hp = (k, v) => hk.push('<div class="k">' + k + '</div><div class="v">' + v + '</div>');
   hp('HybridSwap', s.hswap === '1' ? '<span class="badge ok">已启用</span>' : '<span class="badge dim">无此节点</span>');
-  hp('SDDC 相似页', s.sddc === '1' ? '<span class="badge ok">已启用</span>' : '<span class="badge dim">无此节点</span>');
+  hp('SDDC 相似页', s.sddc !== '1'
+    ? '<span class="badge dim">无此节点</span>'
+    : (s.sddc_enabled === '1' ? '<span class="badge ok">运行中</span>' : '<span class="badge dim">未启用</span>'));
+  if (s.sddc === '1') {
+    if (s.sddc_aliases !== undefined) hp('SDDC 相同页复用', s.sddc_aliases);
+    if (s.sddc_deltas !== undefined) hp('SDDC 增量页', s.sddc_deltas);
+    if (s.sddc_saved_kb !== undefined) hp('SDDC 节省内存', Math.round(Number(s.sddc_saved_kb) / 1024) + ' MB');
+    const cf = Number(s.sddc_conv_fail || 0), df = Number(s.sddc_dec_fail || 0);
+    const iff = Number(s.sddc_int_fail || 0), ic = Number(s.sddc_int_checks || 0);
+    hp('读回校验', ic + ' 次通过校验' + (s.sddc_int_skip ? '，' + s.sddc_int_skip + ' 次未校验' : ''));
+    hp('SDDC 异常计数', (cf + df + iff > 0 ? '<span class="badge warn">转换失败 ' + cf + ' / 解码失败 ' + df + ' / <b>坏页拦截 ' + iff + '</b></span>' : '<span class="badge ok">全部为 0</span>'));
+  }
   if (i.hs_swapd_wakeup !== undefined) hp('swapd 唤醒', i.hs_swapd_wakeup);
   if (i.hs_swapd_swapout !== undefined) hp('swapd 换出', i.hs_swapd_swapout);
   if (i.hs_swapd_shrink_anon !== undefined) hp('匿名页回收', i.hs_swapd_shrink_anon);

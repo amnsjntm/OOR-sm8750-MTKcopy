@@ -424,7 +424,11 @@ jobs:
           echo "正在添加lz4kd补丁…"
           cd kernel_workspace
           if [ ! -d "SukiSU_patch" ]; then
-            git clone --depth=1 https://github.com/ShirkNeko/SukiSU_patch.git
+            aria2c -s8 -x8 -k1M -d . -o sukisu.tar.gz https://github.com/SukiSU-Nova/SukiSU_patch/archive/4ee085a39e3c95e44c9cac7af040e83bf926e6fa.tar.gz
+            TOP=$(tar -tzf sukisu.tar.gz | head -1 | cut -d/ -f1)
+            tar -xzf sukisu.tar.gz
+            mv "$TOP" SukiSU_patch
+            rm -f sukisu.tar.gz
           fi
           cd common
           cp -r ../SukiSU_patch/other/zram/lz4k/include/linux/* ./include/linux/
@@ -858,7 +862,14 @@ jobs:
               --our-symvers "$(pwd)/out/vmlinux.symvers" \
               --reference   "$LZ4KDS_SRC/lz4kds/abi/device_crc_reference.tsv" \
               || { echo "FATAL: LZ4KDS ABI 预检未通过（内核导出的符号 CRC 与设备原厂 KO 不一致）"; exit 1; }
-            echo "[OK] LZ4KDS 驱动已编译 + ABI 预检通过"
+            # KO 门禁：校验编出来的 .ko 本身——vermagic 标志串、depends、5 个导出符号及 CRC、
+            # 全部导入 CRC、LZ4KDS 功能符号、模块参数、PAC。check_abi.py 只看内核导出面，看不到 KO。
+            echo "== LZ4KDS KO 门禁 =="
+            python3 "$LZ4KDS_SRC/lz4kds/abi/verify_ko.py" \
+              "$LZ4KDS_OUT/oplus_bsp_hybridswap_zram.ko" \
+              --build-symvers "$(pwd)/out/vmlinux.symvers" \
+              || { echo "FATAL: LZ4KDS KO 门禁未通过（编出的驱动 .ko 与一加13T 不匹配，不得出包）"; exit 1; }
+            echo "[OK] LZ4KDS 驱动已编译 + ABI 预检 + KO 门禁通过"
           else
             echo "[i] zramx_enable=false，跳过 LZ4KDS"
           fi
@@ -1176,6 +1187,7 @@ jobs:
           EOF
 
           gh release create "${{ env.TAG_HEAD }}-${{ env.BRAND_TAG }}-${{ env.TIME }}" \
+            --target "${{ github.sha }}"\
             --repo "${{ github.repository }}" \
             --title "${{ env.TAG_HEAD }}-${{ env.AK3_NAME }}" \
             $PRERELEASE_FLAG \

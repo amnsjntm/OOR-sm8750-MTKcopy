@@ -125,6 +125,10 @@ struct crystal_sddc_stats_snapshot {
 	u64 released_other_saved_bytes;
 	u64 conversion_failures;
 	u64 decode_failures;
+	u64 integrity_checks;
+	u64 integrity_failures;
+	u64 integrity_skipped;
+	u64 integrity_hash_failures;
 	u64 flatten_failures;
 	u64 limit_rejects;
 	u64 pending_max;
