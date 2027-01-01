@@ -865,9 +865,14 @@ jobs:
             # KO 门禁：校验编出来的 .ko 本身——vermagic 标志串、depends、5 个导出符号及 CRC、
             # 全部导入 CRC、LZ4KDS 功能符号、模块参数、PAC。check_abi.py 只看内核导出面，看不到 KO。
             echo "== LZ4KDS KO 门禁 =="
+            # 参考表必须显式传绝对路径：tarball 用 --strip-components=2 解到 $LZ4KDS_SRC/lz4kds/，
+            # 脚本内默认的 other_patch/lz4kds/abi/... 相对路径在 CI 里不存在（cwd 是 common/）。
             python3 "$LZ4KDS_SRC/lz4kds/abi/verify_ko.py" \
               "$LZ4KDS_OUT/oplus_bsp_hybridswap_zram.ko" \
-              --build-symvers "$(pwd)/out/vmlinux.symvers" \
+              --exports         "$LZ4KDS_SRC/lz4kds/abi/exported_symbol_crc.tsv" \
+              --reference       "$LZ4KDS_SRC/lz4kds/abi/device_crc_reference.tsv" \
+              --zsmalloc-symvers "$LZ4KDS_SRC/lz4kds/driver/hybridswap_zram/Module.symvers.zsmalloc" \
+              --build-symvers   "$(pwd)/out/vmlinux.symvers" \
               || { echo "FATAL: LZ4KDS KO 门禁未通过（编出的驱动 .ko 与一加13T 不匹配，不得出包）"; exit 1; }
             echo "[OK] LZ4KDS 驱动已编译 + ABI 预检 + KO 门禁通过"
           else
@@ -964,8 +969,10 @@ jobs:
           else
             KSU_TYPENAME="无内置KSU"
           fi
-          # zram_adaptive（上游原样路径）：切换/大小管理 action 菜单；打包时把其 5.15 旧 ko 替换为本内核编译版
-          if [[ "${{ github.event.inputs.lz4kd_enable }}" == "true" ]]; then
+          # zram_adaptive（上游原样路径）：切换/大小管理 action 菜单；打包时把其 5.15 旧 ko 替换为本内核编译版。
+          # ZRAMPanel（zramx）是它的全面替代，两者都管 zram0；开 zramx 时不再把 zram_adaptive 打进包，
+          # 否则刷内核包会静默多装一个抢 zram0 的模块。
+          if [[ "${{ github.event.inputs.lz4kd_enable }}" == "true" && "${{ github.event.inputs.zramx_enable }}" != "true" ]]; then
             wget https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/zram.zip -O ./zram.zip
             # vermagic 不匹配的旧 ko 会被拒载 → zram0 消失 → 黑屏；必须换本内核编译版
             mkdir -p ./zram_zip_tmp && cd ./zram_zip_tmp
