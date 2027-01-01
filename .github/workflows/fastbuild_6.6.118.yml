@@ -12,6 +12,10 @@ env:
   KERNEL_VERSION: '6.6'
   SUB_VERSION: '118'
   KERNEL_NAME: 'android15-8-g29d86c5fc9dd-abogki428889875-4k'
+  # 内核版本串（uname -r / vermagic 版本段）用 A 包同款官方串，与包名解耦。
+  # MODVERSIONS 下 same_magic() 只比第一个空格后的标志串，版本段变化不影响模块加载；
+  # module_layout CRC 0x4e276f37 已核实与 A 包 Image 一致。
+  UTS_RELEASE_NAME: 'android15-8-g53e3a8e943c8-abogki577807702-lotus-4k'
   CCACHE_KEY: ccache-ecsv4-6.6.118
   BRAND_TAG: '欧加真'
   SUPPORT_DEVICES: '欧加真（OPPO / 一加 / 真我）'
@@ -498,9 +502,6 @@ jobs:
           if [[ "${{ github.event.inputs.susfs_enable }}" == "false" ]]; then
             echo "CONFIG_KSU_SUSFS=n" >> ./common/arch/arm64/configs/gki_defconfig
           fi
-          #添加对 Mountify (backslashxx/mountify) 模块的支持
-          echo "CONFIG_TMPFS_XATTR=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_TMPFS_POSIX_ACL=y" >> ./common/arch/arm64/configs/gki_defconfig
           if [[ "${{ github.event.inputs.lz4kd_enable }}" == "true" ]]; then
             # CONFIG_ZSMALLOC 保持 GKI 原生 =m 不覆盖：=y（内建）会与欧加真 vendor_dlkm 的
             # oplus_bsp_zsmalloc.ko 冲突拒载 → OEM 内存管理链断 → 黑屏（历史两轮黑屏根因）
@@ -689,11 +690,10 @@ jobs:
             done
             sudo sed -i 's/-4k/-${{ github.event.inputs.kernel_suffix }}/g' ./common/arch/arm64/configs/gki_defconfig
           else
-            echo "当前内核版本后缀：${{ env.KERNEL_NAME }}"
-            for f in ./common/scripts/setlocalversion; do
-              sed -i "\$s|echo \"\\\$res\"|echo \"-${{ env.KERNEL_NAME }}\"|" "$f"
-            done
-            sudo sed -i 's/-4k/-${{ env.KERNEL_NAME }}/g' ./common/arch/arm64/configs/gki_defconfig
+            echo "当前内核版本后缀：${{ env.UTS_RELEASE_NAME }}"
+            # 版本串靠 defconfig 的 CONFIG_LOCALVERSION 生效（setlocalversion 把 config_localversion 拼进 KERNELRELEASE）。
+            # 不改写 setlocalversion 脚本本身。
+            sudo sed -i 's/-4k/-${{ env.UTS_RELEASE_NAME }}/g' ./common/arch/arm64/configs/gki_defconfig
           fi
           sed -i 's/${scm_version}//' ./common/scripts/setlocalversion
           echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
@@ -779,6 +779,15 @@ jobs:
           export FAKETIME="@2025-05-25 13:00:00"
           echo "FAKESTAT=$FAKESTAT" >> $GITHUB_ENV
           echo "FAKETIME=$FAKETIME" >> $GITHUB_ENV
+          # 内核版本串（uname -v）由顶层 Makefile 用 KBUILD_BUILD_* 生成，不经过 cc/ld wrapper，
+          # 所以上面的时间劫持管不到它——不显式给出的话时间戳是空的。对齐 A 包：
+          #   Linux version 6.6.118-... (emira@Lotus) (...) #1 SMP PREEMPT Mon May 12 09:09:59 UTC 2025
+          export KBUILD_BUILD_USER=emira
+          export KBUILD_BUILD_HOST=Lotus
+          export KBUILD_BUILD_TIMESTAMP="Mon May 12 09:09:59 UTC 2025"
+          echo "KBUILD_BUILD_USER=$KBUILD_BUILD_USER" >> $GITHUB_ENV
+          echo "KBUILD_BUILD_HOST=$KBUILD_BUILD_HOST" >> $GITHUB_ENV
+          echo "KBUILD_BUILD_TIMESTAMP=$KBUILD_BUILD_TIMESTAMP" >> $GITHUB_ENV
           SO_DIR=$(pwd)
           export PRELOAD_LIBS="$SO_DIR/libfakestat.so $SO_DIR/libfaketimeMT.so"
           #创建 CC (编译器) 包装器
