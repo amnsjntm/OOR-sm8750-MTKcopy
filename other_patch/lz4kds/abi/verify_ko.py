@@ -93,10 +93,13 @@ class Ko:
     def sec(self, name):
         return self.sections.get(name)
 
-    def cstr(self, pos):
-        end = self.data.find(b'\0', pos)
+    def cstr(self, pos, limit=None):
+        limit = len(self.data) if limit is None else limit
+        if pos >= limit:
+            raise ParseError(f'{self.path}: 字符串起点 0x{pos:x} 超出范围 0x{limit:x}')
+        end = self.data.find(b'\0', pos, limit)
         if end < 0:
-            raise ParseError(f'{self.path}: 字符串在 0x{pos:x} 处无终止符')
+            raise ParseError(f'{self.path}: 字符串在 0x{pos:x} 处（限 0x{limit:x}）无终止符')
         return self.data[pos:end].decode('utf-8', 'replace')
 
     def modinfo(self):
@@ -125,8 +128,7 @@ class Ko:
         for i in range(n):
             p = s['off'] + i * entsize
             nameoff, info, other, shndx, value, size = struct.unpack_from('<IBBHQQ', self.data, p)
-            end = self.data.find(b'\0', stro + nameoff)
-            name = self.data[stro + nameoff:end].decode('utf-8', 'replace')
+            name = self.cstr(stro + nameoff, stro + strsz)
             if not name:
                 continue
             if shndx == SHN_UNDEF:
@@ -140,8 +142,7 @@ class Ko:
         strt = self._raw[st[4]]
         so = st[2] + sym * 24
         nameoff, = struct.unpack_from('<I', self.data, so)
-        end = self.data.find(b'\0', strt[2] + nameoff)
-        return self.data[strt[2] + nameoff:end].decode('utf-8', 'replace'), st, sym
+        return self.cstr(strt[2] + nameoff, strt[2] + strt[3]), st, sym
 
     def exports(self):
         """返回 {name: (crc, type)}。
@@ -188,8 +189,7 @@ class Ko:
                 _, _, _, shndx, value, _ = struct.unpack_from('<IBBHQQ', self.data, so)
                 strsec = self._raw[shndx]
                 start = strsec[2] + value + addend
-                end = self.data.find(b'\0', start)
-                name_at[off - 4] = self.data[start:end].decode('utf-8', 'replace')
+                name_at[off - 4] = self.cstr(start, strsec[2] + strsec[3])
             for i in range(n):
                 base = i * entsize
                 name = name_at.get(base)
@@ -203,7 +203,9 @@ class Ko:
         s = self.sec('__versions')
         if not s:
             raise ParseError(f'{self.path}: 缺 __versions 节（CONFIG_MODVERSIONS 未开？）')
-        for entsize in (64, 60):
+        # arm64 的 unsigned long 是 8 字节：8 字节 crc + 56 字节 name = 64；
+        # 32 位布局是 4 字节 crc + 56 字节 name = 60。crc 之后的 name 起点随布局变。
+        for entsize, crc_off in ((64, 8), (60, 4)):
             if s['size'] % entsize:
                 continue
             n = s['size'] // entsize
@@ -212,7 +214,7 @@ class Ko:
             for i in range(n):
                 p = s['off'] + i * entsize
                 crc = struct.unpack_from('<I', self.data, p)[0]
-                raw = self.data[p + 8:p + entsize]
+                raw = self.data[p + crc_off:p + entsize]
                 nm = raw.split(b'\0', 1)[0]
                 if nm and not all(32 <= c < 127 for c in nm):
                     ok = False
@@ -329,10 +331,10 @@ def main():
     for s in want:
         if s not in exp:
             errs5.append(f'{s}: 参考表要求但未导出')
+    # 多出参考表以外的导出不算失败（新增导出不应被拦），但要可见
     extra = sorted(set(exp) - set(want))
-    if extra:
-        errs5.append(f'多出参考表以外的导出: {extra}')
-    gate('G5', not errs5, '; '.join(errs5) if errs5 else f'{len(exp)} 个导出全部匹配 ({exp[REQUIRED_EXPORTS_GPL[0]][0]:#010x} …)')
+    extra_warn = f'；WARN 多出参考表以外的导出 {extra}' if extra else ''
+    gate('G5', not errs5, '; '.join(errs5) if errs5 else f'{len(exp)} 个导出全部匹配 ({exp[REQUIRED_EXPORTS_GPL[0]][0]:#010x} …)' + extra_warn)
 
     # G6
     miss6 = [s for s in REQUIRED_LZ4KDS_SYMS if s not in defined]
@@ -367,8 +369,7 @@ def main():
                     errs8.append(f'{s}: CRC 0x{crc:08x}，{src} 为 0x{table[s]:08x}')
                 break
         else:
-            if args.build_symvers:
-                errs8.append(f'{s}: 在三个参考来源中都找不到')
+            errs8.append(f'{s}: 在参考来源中都找不到' + ('' if args.build_symvers else '（未提供 --build-symvers）'))
     nchecked = sum(1 for s in imported if s in ref or s in zs or s in build)
     gate('G8', not errs8, '; '.join(errs8[:15]) + (f' …（共 {len(errs8)} 条）' if len(errs8) > 15 else '') if errs8 else f'{len(imported)} 个导入符号 CRC 全部一致（已比对 {nchecked}，__versions {ver_entsize}B/项）')
 
